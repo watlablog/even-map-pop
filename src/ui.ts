@@ -1,4 +1,4 @@
-import { TILE_PROVIDER } from './config';
+import { CONFIG, TILE_PROVIDER, ZOOM_LEVELS, zoomLabel } from './config';
 import type { AppState, Frame, Mode } from './types';
 
 const MODE_LABEL: Record<Mode, string> = {
@@ -13,7 +13,7 @@ export class CompanionUI {
     this.root = root;
     root.innerHTML = `
       <header class="header wrap">
-        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 01</span></a>
+        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 02</span></a>
         <span class="connection" id="connection" role="status">接続を確認中</span>
       </header>
       <main class="wrap">
@@ -25,11 +25,12 @@ export class CompanionUI {
           <section class="preview-card" aria-label="G2表示プレビュー">
             <div class="card-top"><span class="eyebrow">GLASSES VIEW</span><span class="live-label" id="frame-mode">表示待ち</span></div>
             <div class="lens"><span class="lens-corner top-left"></span><span class="lens-corner top-right"></span>
+              <pre id="zoom-preview" class="zoom-preview" aria-label="倍率の候補" hidden></pre>
               <div class="lens-heading"><span>MapPop</span><span>N ↑</span></div>
               <div id="map-preview" class="map-preview" role="img" aria-label="288×144pxの地図プレビュー"><span class="empty">画像の準備中</span></div>
               <span class="lens-corner bottom-left"></span><span class="lens-corner bottom-right"></span>
             </div>
-            <div class="preview-bottom"><span>288 × 144 px <span class="muted">/ 北が上</span></span><span class="mock-tag" id="mock-tag" hidden>モック</span></div>
+            <div class="preview-bottom"><span>288 × 144 px <span class="muted">/ 北が上 / </span><span id="zoom-label">1x</span></span><span class="mock-tag" id="mock-tag" hidden>モック</span></div>
             <p class="attribution" id="attribution" hidden><a href="${TILE_PROVIDER.copyrightUrl}" target="_blank" rel="noopener noreferrer">${TILE_PROVIDER.attribution}</a></p>
             <p class="preview-note">プレビューと実際の見え方は異なります。視認性はG2で確認してください。</p>
           </section>
@@ -42,11 +43,12 @@ export class CompanionUI {
             <div class="status-box" aria-live="polite"><span class="status-dot" id="status-dot"></span><div><strong id="phase">準備中</strong><p id="status-detail">Even Appとの接続を確認しています。</p></div></div>
             <div id="error" class="error-box" role="alert" hidden></div>
             <div class="utility-actions"><button id="retry" class="text-button">再試行</button><button id="reconnect" class="text-button">G2接続を再確認</button></div>
+            <details class="gesture-controls"><summary>G2操作の確認</summary><p>1.5秒以内に上下どちらかを2回押すと倍率一覧が開きます。</p><div><button id="gesture-up">上へ</button><button id="gesture-down">下へ</button><button id="gesture-tap">タップ</button><button id="gesture-double-tap">ダブルタップ</button></div></details>
           </section>
         </div>
         <section class="telemetry" aria-label="測位と画像送信の確認">
           <div class="section-title"><h2>いまの状態</h2><span>02 — TELEMETRY</span></div>
-          <dl class="metrics"><div><dt>緯度 / 経度</dt><dd id="coordinates">— <span>/</span> —</dd></div><div><dt>測位精度</dt><dd id="accuracy">—</dd></div><div><dt>最終位置受信</dt><dd id="received">—</dd></div><div><dt>G2最終送信受付</dt><dd id="sent">—</dd></div></dl>
+          <dl class="metrics"><div><dt>緯度 / 経度</dt><dd id="coordinates">— <span>/</span> —</dd></div><div><dt>測位精度</dt><dd id="accuracy">—</dd></div><div><dt>最終位置受信</dt><dd id="received">—</dd></div><div><dt>G2地図送信受付</dt><dd id="sent">—</dd></div></dl>
           <div class="send-line"><span>画像送信</span><strong id="send-result">未送信</strong></div>
           <p id="stale-note" class="stale-note" hidden></p>
           <div id="notices" class="notices" aria-live="polite"></div>
@@ -83,6 +85,7 @@ export class CompanionUI {
       idle: '準備完了', locating: '測位待ち', rendering: '画像を更新中', tracking: '表示中', stopped: '停止しました', error: 'エラー',
     }[state.phase];
     this.element('phase').textContent = phase;
+    if (!state.issue && state.applyingZoom) this.element('phase').textContent = '倍率を変更中';
     this.element('status-detail').textContent = state.connection === 'preview'
       ? 'この画面でのみ表示します。G2には送信していません。'
       : `${MODE_LABEL[state.mode]}${state.running ? 'を実行しています。' : 'を選んで開始できます。'}`;
@@ -96,6 +99,11 @@ export class CompanionUI {
     this.element('received').textContent = time(state.lastReceivedAt);
     this.element('sent').textContent = time(state.lastSentAt);
     this.element('send-result').textContent = state.sendResult;
+    this.element('zoom-label').textContent = zoomLabel(state.zoom);
+    this.element('zoom-preview').hidden = state.zoomMenu === null;
+    this.element('zoom-preview').textContent = ZOOM_LEVELS.map(zoom => `${zoom === state.zoomMenu ? '>' : ' '} ${zoomLabel(zoom)}`).join('\n');
+    this.element('map-preview').dataset.zoom = String(state.zoom);
+    this.element('map-preview').dataset.markerVisible = String(state.markerVisible);
     this.element('stale-note').hidden = !state.stale;
     this.element('stale-note').textContent = state.lastReceivedAt === null ? ''
       : `最後の位置受信から${Math.floor((Date.now() - state.lastReceivedAt) / 1000)}秒。静止中も位置イベントが届かない場合があります。`;
@@ -111,6 +119,12 @@ export class CompanionUI {
     this.element('frame-mode').textContent = MODE_LABEL[mode];
     this.element('mock-tag').hidden = !mode.startsWith('mock');
     this.element('attribution').hidden = frame.kind !== 'map';
+  }
+
+  marker(frame: Frame, visible: boolean): void {
+    // Same precomputed patch used by the glasses; no new map drawing or fetch.
+    frame.preview.getContext('2d')!.drawImage(frame.marker[visible ? 'on' : 'off'].preview,
+      (CONFIG.width - CONFIG.markerSize) / 2, (CONFIG.height - CONFIG.markerSize) / 2);
   }
 }
 

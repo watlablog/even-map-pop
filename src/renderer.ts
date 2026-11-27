@@ -2,7 +2,7 @@ import { CONFIG } from './config';
 import { visibleTiles } from './geo';
 import { abortError } from './async';
 import { AppError } from './types';
-import type { Fix, Frame, MapRenderer } from './types';
+import type { Fix, Frame, MapRenderer, MarkerImage } from './types';
 import type { TileClient } from './tiles';
 
 // OSM Standard has white road surfaces on off-white land. Inverting luminance
@@ -29,21 +29,51 @@ function canvas(): { element: HTMLCanvasElement; context: CanvasRenderingContext
   return { element, context };
 }
 
-function marker(ctx: CanvasRenderingContext2D): void {
+function marker(ctx: CanvasRenderingContext2D, visible = true): void {
   const x = CONFIG.width / 2;
   const y = CONFIG.height / 2;
   ctx.fillStyle = '#000';
   ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
   ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
-  ctx.fillStyle = '#fff';
-  ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill();
+  if (visible) {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+async function encode(element: HTMLCanvasElement): Promise<Uint8Array> {
+  const blob = await new Promise<Blob>((resolve, reject) => element.toBlob(
+    value => value ? resolve(value) : reject(new AppError('image', 'PNG画像を生成できません。')), 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function markerPatch(element: HTMLCanvasElement): HTMLCanvasElement {
+  const patch = document.createElement('canvas');
+  patch.width = patch.height = CONFIG.markerSize;
+  const ctx = patch.getContext('2d');
+  if (!ctx) throw new AppError('image', '現在地マーカーを生成できません。');
+  ctx.drawImage(element, (CONFIG.width - CONFIG.markerSize) / 2, (CONFIG.height - CONFIG.markerSize) / 2,
+    CONFIG.markerSize, CONFIG.markerSize, 0, 0, CONFIG.markerSize, CONFIG.markerSize);
+  return patch;
 }
 
 async function frame(element: HTMLCanvasElement, kind: Frame['kind']): Promise<Frame> {
-  const blob = await new Promise<Blob>((resolve, reject) => element.toBlob(
-    value => value ? resolve(value) : reject(new AppError('image', 'PNG画像を生成できません。')), 'image/png'));
-  return { bytes: new Uint8Array(await blob.arrayBuffer()), preview: element, kind };
+  const off = markerPatch(element);
+  const on = markerPatch(element);
+  if (kind === 'map') {
+    const ctx = on.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(CONFIG.markerSize / 2, CONFIG.markerSize / 2, 3, 0, Math.PI * 2); ctx.fill();
+  }
+  const [bytes, onBytes, offBytes] = await Promise.all([encode(element), encode(on), encode(off)]);
+  // The base holds a steady ring. Only the 24px overlay contains the blinking dot.
+  const preview = canvas();
+  preview.context.drawImage(element, 0, 0);
+  preview.context.drawImage(on, (CONFIG.width - CONFIG.markerSize) / 2, (CONFIG.height - CONFIG.markerSize) / 2);
+  const onImage: MarkerImage = { bytes: onBytes, preview: on };
+  const offImage: MarkerImage = { bytes: offBytes, preview: off };
+  return { bytes, preview: preview.element, kind, marker: { on: onImage, off: offImage } };
 }
 
 async function loadTile(blob: Blob, signal: AbortSignal): Promise<HTMLImageElement> {
@@ -80,10 +110,10 @@ export class CanvasMapRenderer implements MapRenderer {
     return frame(element, 'test');
   }
 
-  async map(fix: Fix, signal: AbortSignal): Promise<Frame> {
+  async map(fix: Fix, zoom: number, signal: AbortSignal): Promise<Frame> {
     const { element, context: ctx } = canvas();
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
-    const tiles = visibleTiles(fix, CONFIG.zoom, CONFIG.width, CONFIG.height);
+    const tiles = visibleTiles(fix, zoom, CONFIG.width, CONFIG.height);
     const localAbort = new AbortController();
     const abort = () => localAbort.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -102,7 +132,7 @@ export class CanvasMapRenderer implements MapRenderer {
         pixels.data[i + 3] = 255;
       }
       ctx.putImageData(pixels, 0, 0);
-      marker(ctx);
+      marker(ctx, false);
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 28, 20);
       ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('N ↑', 5, 14);
       return await frame(element, 'map');

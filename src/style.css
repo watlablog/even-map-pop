@@ -28,6 +28,12 @@ h1 { font-size: clamp(29px, 4vw, 42px); line-height: 1.65; font-weight: 600; let
 .live-label { font-size: 10px; color: #91ae94; border: 1px solid #32483a; border-radius: 4px; padding: 4px 7px; }
 .lens { display: flex; flex: 1; min-height: 235px; position: relative; flex-direction: column; justify-content: center; align-items: center; margin-top: 20px; background: radial-gradient(ellipse at 50% 50%, #172d22, transparent 72%); }
 .lens-heading { width: 288px; max-width: 100%; display: flex; justify-content: space-between; font: 10px ui-monospace, monospace; color: #688766; margin-bottom: 13px; }
+.zoom-preview { position: absolute; left: 0; top: 50%; transform: translateY(-50%); z-index: 1; margin: 0; padding: 9px 6px; background: #101e19; border: 1px solid #39523d; color: #b1d698; font: 11px/2 ui-monospace, monospace; border-radius: 4px; }
+.gesture-controls { margin-top: 16px; color: #637760; font-size: 10px; }
+.gesture-controls summary { cursor: pointer; }
+.gesture-controls p { line-height: 1.8; }
+.gesture-controls > div { display: flex; gap: 6px; flex-wrap: wrap; }
+.gesture-controls button { background: #f5f6f1; border: 1px solid #d9e0d2; border-radius: 4px; padding: 7px; color: #294136; font-size: 10px; }
 .map-preview { width: 288px; max-width: 100%; aspect-ratio: 2; display: grid; place-items: center; }
 .map-preview canvas { display: block; width: 100%; height: auto; filter: sepia(1) saturate(2.3) hue-rotate(42deg) brightness(.86); }
 .empty { font-size: 11px; color: #658467; }

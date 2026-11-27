@@ -28,7 +28,7 @@ export class RealLocationSource implements LocationSource {
   async start(onFix: (fix: Fix) => void, onError: (error: unknown) => void): Promise<void> {
     const bridge = this.bridge;
     if (!bridge) throw new AppError('connection', '実位置はEven App内で取得します。G2と接続したEven Appから開いてください。');
-    if (uncertainBridges.has(bridge)) throw new AppError('location', '位置購読の状態を確認できません。Even AppでMapPopを終了して開き直してください。');
+    if (uncertainBridges.has(bridge)) throw new AppError('location', '位置購読の状態を確認できません。G2で終了し、MapPopを開き直してください。');
     let received = false;
     const emit = (fix: Fix) => {
       if (this.stopped) return;

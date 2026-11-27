@@ -48,10 +48,46 @@ try {
   await expect(page.locator('#mock-tag')).toBeVisible();
   await expect(page.locator('#coordinates')).toContainText('35.681236');
   expect(referer).toBe('http://127.0.0.1:5175/');
+  const frameCount = await page.locator('#map-preview').getAttribute('data-frame-count');
+  await expect(page.locator('#map-preview')).toHaveAttribute('data-marker-visible', 'true');
+  await expect(page.locator('#map-preview')).toHaveAttribute('data-marker-visible', 'false');
+  const markerOff = await page.locator('#map-preview canvas').evaluate(canvas =>
+    Array.from(canvas.getContext('2d').getImageData(0, 0, 288, 144).data));
+  await expect(page.locator('#map-preview')).toHaveAttribute('data-marker-visible', 'true');
+  const markerOn = await page.locator('#map-preview canvas').evaluate(canvas =>
+    Array.from(canvas.getContext('2d').getImageData(0, 0, 288, 144).data));
+  let changedDot = 0;
+  for (let y = 0; y < 144; y++) for (let x = 0; x < 288; x++) {
+    const i = (y * 288 + x) * 4;
+    if (markerOff[i] !== markerOn[i]) {
+      expect(Math.abs(x - 144) <= 4 && Math.abs(y - 72) <= 4).toBe(true);
+      changedDot++;
+    }
+  }
+  expect(changedDot).toBeGreaterThan(10);
+  expect(await page.locator('#map-preview').getAttribute('data-frame-count')).toBe(frameCount);
   const fetched = requests;
   await page.click('#stop'); await page.click('#start');
   await expect(page.locator('#map-preview')).toHaveAttribute('data-frame-count', '3');
   expect(requests).toBe(fetched);
+  await page.locator('.gesture-controls summary').click();
+  await page.click('#gesture-up');
+  await expect(page.locator('#zoom-preview')).toBeHidden();
+  await page.click('#gesture-down');
+  await expect(page.locator('#zoom-preview')).toBeVisible();
+  await expect(page.locator('#zoom-preview')).toContainText('> 1x');
+  await page.click('#gesture-up');
+  await expect(page.locator('#zoom-preview')).toContainText('> 2x');
+  expect(requests).toBe(fetched);
+  await expect(page.locator('#zoom-label')).toHaveText('1x');
+  await page.screenshot({ path: 'artifacts/browser-zoom-menu.png', fullPage: true });
+  await page.click('#gesture-tap');
+  await expect(page.locator('#zoom-label')).toHaveText('2x');
+  await expect(page.locator('#zoom-preview')).toBeHidden();
+  expect(await page.evaluate(() => localStorage.getItem('mappop.zoom'))).toBe('18');
+  await page.reload();
+  await expect(page.locator('#map-preview canvas')).toBeVisible();
+  await expect(page.locator('#zoom-label')).toHaveText('2x');
   await page.selectOption('#mode', 'mock-walk'); await page.click('#start');
   await expect(page.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'mock-walk');
   const before = Number(await page.locator('#map-preview').getAttribute('data-frame-count'));
@@ -84,8 +120,55 @@ try {
   await expect(failing.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'test-image');
   await failing.screenshot({ path: 'artifacts/browser-map-error.png', fullPage: true });
   await failingContext.close();
+
+  // Simulated SDK host: verifies production startup/input wiring without GPS
+  // hardware. This is explicitly test data, not evidence of real iPhone fixes.
+  const hostedContext = await browser.newContext();
+  await hostedContext.route('https://tile.openstreetmap.org/**', route => route.fulfill({
+    status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
+  }));
+  await hostedContext.addInitScript(() => {
+    const stats = { starts: 0, gets: 0, stops: 0, images: [], location: null, event: null };
+    window.__native = stats;
+    const bridge = {
+      _ready: true,
+      createStartUpPageContainer: async () => 0,
+      getLocalStorage: async () => null,
+      setLocalStorage: async () => true,
+      textContainerUpgrade: async () => true,
+      updateImageRawData: async image => { stats.images.push(image.containerID); return 'success'; },
+      onEvenHubEvent: callback => { stats.event = callback; return () => { stats.event = null; }; },
+      onAppLocationChanged: callback => { stats.location = callback; return () => { stats.location = null; }; },
+      startAppLocationUpdates: async () => { stats.starts++; return true; },
+      stopAppLocationUpdates: async () => { stats.stops++; return true; },
+      getAppLocation: async () => { stats.gets++; return { latitude: 35.681236, longitude: 139.767125, accuracy: 5 }; },
+      shutDownPageContainer: async () => true,
+    };
+    window.flutter_inappwebview = { callHandler: async () => true };
+    Object.defineProperty(window, 'EvenAppBridge', { configurable: true, get: () => bridge, set: () => undefined });
+  });
+  const hosted = await hostedContext.newPage();
+  hosted.on('pageerror', error => errors.push(error.message));
+  await hosted.goto('http://127.0.0.1:5175/');
+  await expect(hosted.locator('#connection')).toHaveText('Even App 接続済み');
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'real');
+  expect(await hosted.evaluate(() => ({ starts: window.__native.starts, gets: window.__native.gets }))).toEqual({ starts: 1, gets: 1 });
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-marker-visible', 'false');
+  expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(1);
+  await hosted.evaluate(() => {
+    const event = window.__native.event;
+    event({ textEvent: { eventType: 1 } });
+    event({ textEvent: { eventType: 2 } });
+    event({ textEvent: { eventType: 1 } });
+  });
+  await expect(hosted.locator('#zoom-preview')).toContainText('> 2x');
+  expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(1);
+  await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
+  await expect(hosted.locator('#zoom-label')).toHaveText('2x');
+  await hosted.close();
+  await hostedContext.close();
   expect(errors).toEqual([]);
-  console.log('PASS: fixed image, mock map/walk, cache, stop, real-mode isolation, error retention, mobile layout.');
+  console.log('PASS: fixed image, mock map/walk, marker-only blinking, deferred zoom, saved zoom, cache, stop, error retention, mobile layout, automatic real-mode startup/input with a simulated SDK host.');
   console.log('Screenshots: artifacts/browser-{desktop,mobile,map-error}.png');
 } finally {
   await browser?.close();

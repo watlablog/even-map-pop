@@ -23,6 +23,7 @@ const display = new GlassesDisplay(
   value => controller?.connection(value),
   () => { void controller.stop(); },
   () => { if (wasHidden || controller.state.stale) { wasHidden = false; void resume(); } },
+  gesture => { void controller.gesture(gesture).catch(error => controller.reportError(error)); },
 );
 const store = new PersistentTileStore(message => controller.notice(message));
 controller = new MapPopController({
@@ -30,12 +31,23 @@ controller = new MapPopController({
   renderer: new CanvasMapRenderer(new TileClient(TILE_PROVIDER, store)),
   sourceFor: mode => mode === 'real' ? new RealLocationSource(display.appBridge) : new MockLocationSource(mode === 'mock-walk'),
   onChange: state => { display.setMode(state.mode); ui.render(state); },
-  onFrame: (frame, mode) => ui.frame(frame, mode),
+  onFrame: (frame, mode, zoom) => {
+    ui.frame(frame, mode);
+    console.info(`[MapPop] frame mode=${mode} zoom=${zoom}`);
+  },
+  onMarker: (frame, visible) => ui.marker(frame, visible),
+  saveZoom: zoom => display.saveZoom(zoom),
+  onExitRequest: () => display.requestExit(),
 });
 
 ui.element('start').addEventListener('click', () => { void controller.start(ui.mode); });
 ui.element('stop').addEventListener('click', () => { void controller.stop(); });
 ui.element('retry').addEventListener('click', () => { void controller.retry(); });
+for (const gesture of ['up', 'down', 'tap', 'double-tap'] as const) {
+  ui.element(`gesture-${gesture}`).addEventListener('click', () => {
+    void controller.gesture(gesture).catch(error => controller.reportError(error));
+  });
+}
 ui.element('reconnect').addEventListener('click', () => {
   void (async () => {
     await controller.stop();
@@ -66,10 +78,13 @@ if (import.meta.hot) import.meta.hot.dispose(() => {
 
 try {
   await display.connect();
-  // Only explicit mock modes can be selected by URL; real location always
-  // requires a user action. Useful for reproducible simulator smoke checks.
+  try { controller.restoreZoom(await display.restoreZoom()); }
+  catch { controller.notice('保存済みの倍率を読み込めません。1xで開始します。'); }
+  // Connected glasses start real tracking immediately. Browser preview stays
+  // local, and explicit mock URLs are available for reproducible checks.
   const requested = new URLSearchParams(location.search).get('mode');
-  const initialMode: Mode = requested === 'mock-static' || requested === 'mock-walk' ? requested : 'test-image';
+  const initialMode: Mode = requested === 'mock-static' || requested === 'mock-walk' ? requested
+    : requested === 'test-image' || !display.appBridge ? 'test-image' : 'real';
   ui.mode = initialMode;
   await controller.start(initialMode);
   console.info('[MapPop] ready');

@@ -2,6 +2,7 @@ export type Mode = 'test-image' | 'real' | 'mock-static' | 'mock-walk';
 export type Connection = 'connecting' | 'connected' | 'preview' | 'error';
 export type Phase = 'idle' | 'locating' | 'rendering' | 'tracking' | 'stopped' | 'error';
 export type IssueKind = 'permission' | 'location' | 'map' | 'image' | 'connection';
+export type Gesture = 'up' | 'down' | 'tap' | 'double-tap';
 
 export interface Fix {
   latitude: number;
@@ -10,10 +11,16 @@ export interface Fix {
   timestamp?: number;
 }
 
+export interface MarkerImage {
+  bytes: Uint8Array;
+  preview: HTMLCanvasElement;
+}
+
 export interface Frame {
   bytes: Uint8Array;
   preview: HTMLCanvasElement;
   kind: 'test' | 'map';
+  marker: { on: MarkerImage; off: MarkerImage };
 }
 
 export interface AppState {
@@ -28,6 +35,10 @@ export interface AppState {
   stale: boolean;
   issue: { kind: IssueKind; message: string } | null;
   notices: string[];
+  zoom: number;
+  zoomMenu: number | null;
+  applyingZoom: boolean;
+  markerVisible: boolean;
 }
 
 export interface LocationSource {
@@ -36,13 +47,15 @@ export interface LocationSource {
 }
 
 export interface Display {
-  send(frame: Frame, signal: AbortSignal): Promise<'success' | 'preview'>;
+  send(frame: Frame, signal: AbortSignal, markerVisible?: boolean): Promise<'success' | 'preview'>;
+  sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'>;
+  setZoomMenu(zoom: number | null): Promise<void>;
   status(text: string): Promise<void>;
 }
 
 export interface MapRenderer {
   testImage(): Promise<Frame>;
-  map(fix: Fix, signal: AbortSignal): Promise<Frame>;
+  map(fix: Fix, zoom: number, signal: AbortSignal): Promise<Frame>;
 }
 
 export class AppError extends Error {
