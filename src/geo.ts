@@ -1,4 +1,4 @@
-import { CONFIG, WIDEST_DIAMETER_METERS } from './config';
+import { CONFIG, RANGE_DIAMETER_METERS } from './config';
 import type { Fix, Zoom } from './types';
 
 const TILE_SIZE = 256;
@@ -66,12 +66,13 @@ export function reliableMovement(a: Fix, b: Fix): boolean {
 }
 
 export function resolveZoom(zoom: Zoom, fix: Fix): number {
-  if (zoom !== 'widest') return zoom;
+  if (typeof zoom === 'number') return zoom;
+  const diameter = RANGE_DIAMETER_METERS[zoom];
   // Use the poleward edge for a conservative Mercator scale over the circle.
-  const latitude = Math.min(MAX_LATITUDE, Math.abs(fix.latitude) + WIDEST_DIAMETER_METERS / 2 / 111_195);
+  const latitude = Math.min(MAX_LATITUDE, Math.abs(fix.latitude) + diameter / 2 / 111_195);
   const metersPerPixelAtZero = 2 * Math.PI * 6_378_137 * Math.cos(latitude * Math.PI / 180) / TILE_SIZE;
   const availablePixels = Math.min(CONFIG.width, CONFIG.height) / 1.1;
-  return Math.max(0, Math.min(19, Math.floor(Math.log2(metersPerPixelAtZero * availablePixels / WIDEST_DIAMETER_METERS))));
+  return Math.max(0, Math.min(19, Math.floor(Math.log2(metersPerPixelAtZero * availablePixels / diameter))));
 }
 
 export function rotatedExtent(width: number, height: number, bearing: number): { width: number; height: number } {

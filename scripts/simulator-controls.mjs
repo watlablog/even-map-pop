@@ -107,8 +107,13 @@ check(mapDifference(wide, close) > 100, 'Confirmed zoom did not change the map')
 await save('2x', close);
 await input('up'); await input('down');
 for (let i = 0; i < 4; i++) await input('down');
-await input('click'); await waitZoom('widest');
-await save('widest', await screenshot());
+await input('click'); await waitZoom('1km');
+await save('1km', await screenshot());
+for (const range of ['5km', '10km', 'widest']) {
+  await input('up'); await input('down'); await input('down');
+  await input('click'); await waitZoom(range);
+  await save(range, await screenshot());
+}
 // Official simulator shows the app's two entries; firmware system slots are
 // checked separately on hardware and are deliberately not assumed here.
 await input('context_menu'); await pause(400); await save('native-menu-north', await screenshot());
@@ -148,4 +153,4 @@ await save('reshown', await screenshot());
 const entries = await logs();
 await writeFile('artifacts/simulator-controls-console.json', JSON.stringify(entries, null, 2));
 check(!entries.some(entry => entry.level === 'error' || /\[uncaught\]|\[unhandledrejection\]/.test(entry.message)), 'Simulator console has errors');
-console.log('PASS: six-second blinking intro, native orientation and credits menus, Widest, tap show/hide/show, marker blinking, two-scroll zoom selection, cancellation, 0.25x → 2x, timeout, no console errors.');
+console.log('PASS: six-second blinking intro, native orientation and credits menus, 1km/5km/10km/Widest, tap show/hide/show, marker blinking, two-scroll zoom selection, cancellation, 0.25x → 2x, timeout, no console errors.');

@@ -206,3 +206,12 @@ it('uses firmware-safe image dimensions on every layout and matching static PNGs
   }
   expect(sent.some(([image]) => image.containerID === 10)).toBe(true);
 });
+
+
+it.each(['1km', '5km', '10km'] as const)('persists and restores %s by range ID', async range => {
+  const { native, display } = setup(); await display.connect();
+  await display.saveZoom(range);
+  expect(native.setLocalStorage).toHaveBeenLastCalledWith('mappop.zoom', range);
+  native.getLocalStorage.mockResolvedValueOnce(range);
+  expect(await display.restoreZoom()).toBe(range);
+});

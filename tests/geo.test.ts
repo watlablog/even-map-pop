@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bearingDegrees, distanceMeters, reliableMovement, resolveZoom, rotatedExtent, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
-import { MOCK_ORIGIN, WIDEST_DIAMETER_METERS, ZOOM_LEVELS, zoomChoices } from '../src/config';
+import { MOCK_ORIGIN, RANGE_DIAMETER_METERS, WIDEST_DIAMETER_METERS, ZOOM_LEVELS, zoomChoices, zoomLabel } from '../src/config';
 
 describe('map projection and update thresholds', () => {
   it('projects the equator to the world center', () => {
@@ -86,11 +86,30 @@ describe('travel bearing and widest extent', () => {
     }
   });
 
-  it('has only six scale options and shows a five-row window containing the selected option', () => {
-    expect(ZOOM_LEVELS).toEqual([19, 18, 17, 16, 15, 'widest']);
+  it('has nine scale options and shows a five-row window containing the selected option', () => {
+    expect(ZOOM_LEVELS).toEqual([19, 18, 17, 16, 15, '1km', '5km', '10km', 'widest']);
     expect(zoomChoices('widest').split('\n')).toHaveLength(5);
     expect(zoomChoices('widest')).toContain('> Widest');
     expect(zoomChoices(19)).toContain('> 4x');
     expect(zoomChoices(17)).not.toMatch(/Area|Region/);
+    for (const range of ['1km', '5km', '10km'] as const) {
+      expect(zoomLabel(range)).toBe(range);
+      expect(zoomChoices(range).split('\n')).toHaveLength(5);
+      expect(zoomChoices(range)).toContain(`> ${range}`);
+    }
   });
+});
+
+
+it.each(['1km', '5km', '10km'] as const)('fits the %s circle with margin, accounting for latitude', range => {
+  const diameter = RANGE_DIAMETER_METERS[range];
+  for (const latitude of [-45.5, 26, 35.68, 43, 45.5]) {
+    const zoom = resolveZoom(range, { latitude, longitude: 140 });
+    const metersPerPixelAtZero = 2 * Math.PI * 6378137 * Math.cos((Math.abs(latitude) + diameter / 2 / 111195) * Math.PI / 180) / 256;
+    const pixels = diameter / (metersPerPixelAtZero / 2 ** zoom);
+    expect(pixels * 1.1).toBeLessThanOrEqual(144);
+    expect(pixels * 2 * 1.1).toBeGreaterThan(144);
+  }
+  const zooms = ['1km', '5km', '10km', 'widest'].map(range => resolveZoom(range as '1km' | '5km' | '10km' | 'widest', MOCK_ORIGIN));
+  expect(zooms).toEqual([14, 11, 10, 7]);
 });

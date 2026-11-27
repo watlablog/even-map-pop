@@ -1,4 +1,4 @@
-import type { Orientation, Zoom } from './types';
+import type { DistanceZoom, Orientation, Zoom } from './types';
 
 export interface TileProviderConfig {
   id: string;
@@ -37,9 +37,14 @@ export const CONFIG = {
 } as const;
 
 // Highest magnification first, matching upward scrolling on the glasses.
-export const ZOOM_LEVELS: readonly Zoom[] = [19, 18, 17, 16, 15, 'widest'];
+export const ZOOM_LEVELS: readonly Zoom[] = [19, 18, 17, 16, 15, '1km', '5km', '10km', 'widest'];
 export const WIDEST_DIAMETER_METERS = 100_000;
-export function zoomLabel(zoom: Zoom): string { return zoom === 'widest' ? 'Widest' : `${2 ** (zoom - CONFIG.zoom)}x`; }
+export const RANGE_DIAMETER_METERS: Readonly<Record<DistanceZoom, number>> = {
+  '1km': 1_000, '5km': 5_000, '10km': 10_000, widest: WIDEST_DIAMETER_METERS,
+};
+export function zoomLabel(zoom: Zoom): string {
+  return typeof zoom === 'number' ? `${2 ** (zoom - CONFIG.zoom)}x` : zoom === 'widest' ? 'Widest' : zoom;
+}
 export function zoomChoices(zoom: Zoom): string {
   const start = Math.max(0, Math.min(ZOOM_LEVELS.length - 5, ZOOM_LEVELS.indexOf(zoom) - 2));
   return ZOOM_LEVELS.slice(start, start + 5).map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');

@@ -282,16 +282,18 @@ export class GlassesDisplay implements Display {
   async restoreZoom(): Promise<Zoom | null> {
     const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.zoom'), CONFIG.bridgeTimeoutMs, '倍率を読み込めません。')
       : localStorage.getItem('mappop.zoom');
-    const zoom = value === 'widest' ? 'widest' : value === null ? NaN : Number(value.replace(/^zoom:/, ''));
+    const zoom = ZOOM_LEVELS.find(level => typeof level === 'string' && level === value)
+      ?? (value === null ? NaN : Number(value.replace(/^zoom:/, '')));
     return ZOOM_LEVELS.includes(zoom) ? zoom : null;
   }
 
   async saveZoom(zoom: Zoom): Promise<void> {
+    const value = typeof zoom === 'number' ? `zoom:${zoom}` : zoom;
     await this.storage.run(async () => {
       if (this.appBridge) {
-        const saved = await withTimeout(this.appBridge.setLocalStorage('mappop.zoom', zoom === 'widest' ? 'widest' : `zoom:${zoom}`), CONFIG.bridgeTimeoutMs, '倍率を保存できません。');
+        const saved = await withTimeout(this.appBridge.setLocalStorage('mappop.zoom', value), CONFIG.bridgeTimeoutMs, '倍率を保存できません。');
         if (!saved) throw new Error('倍率を保存できません。');
-      } else localStorage.setItem('mappop.zoom', zoom === 'widest' ? 'widest' : `zoom:${zoom}`);
+      } else localStorage.setItem('mappop.zoom', value);
     });
   }
 

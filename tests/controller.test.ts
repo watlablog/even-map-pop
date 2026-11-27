@@ -442,7 +442,7 @@ describe('intro and native menu', () => {
 
   it('resolves Widest only on confirmation and persists the selection rather than its resolved zoom', async () => {
     const h = await tracking(); await openMenu(h);
-    for (let i = 0; i < 3; i++) await h.controller.gesture('down');
+    for (let i = 0; i < 6; i++) await h.controller.gesture('down');
     expect(h.controller.state.zoomMenu).toBe('widest');
     expect(h.renderer.map).toHaveBeenCalledTimes(1);
     await h.controller.gesture('tap'); await flush();
@@ -496,5 +496,21 @@ it('restores a test image completed while the native menu is open', async () => 
   await h.controller.overlay(false); await flush();
   expect(h.display.send).toHaveBeenCalledTimes(1);
   expect(h.controller.state.phase).toBe('tracking');
+  await h.controller.stop();
+});
+
+
+it.each([
+  ['1km', 3, 14], ['5km', 4, 11], ['10km', 5, 10],
+] as const)('applies and saves %s only after confirming the scrolled candidate', async (range, scrolls, tileZoom) => {
+  const h = await tracking(); await openMenu(h);
+  for (let i = 0; i < scrolls; i++) await h.controller.gesture('down');
+  expect(h.controller.state.zoomMenu).toBe(range);
+  expect(h.controller.state.zoom).toBe(17);
+  expect(h.renderer.map).toHaveBeenCalledTimes(1);
+  await h.controller.gesture('tap'); await flush();
+  expect(h.renderer.map).toHaveBeenLastCalledWith(moved(0), tileZoom, expect.any(AbortSignal), 0);
+  expect(h.controller.state.zoom).toBe(range);
+  expect(h.saveZoom).toHaveBeenCalledWith(range);
   await h.controller.stop();
 });

@@ -93,6 +93,24 @@ try {
   await page.reload();
   await expect(page.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
   await expect(page.locator('#zoom-label')).toHaveText('2x');
+  await page.selectOption('#mode', 'mock-static'); await page.click('#start');
+  await expect(page.locator('#map-preview canvas')).toBeVisible();
+  await page.locator('.gesture-controls summary').click();
+  // Check distance ranges with synthetic tiles; candidates must not fetch.
+  for (const [range, scrolls] of [['1km', 4], ['5km', 1], ['10km', 1], ['Widest', 1]]) {
+    const beforeRequests = requests;
+    await page.click('#gesture-up'); await page.click('#gesture-down');
+    for (let i = 0; i < scrolls; i++) await page.click('#gesture-down');
+    await expect(page.locator('#zoom-preview')).toContainText(`> ${range}`);
+    expect(requests).toBe(beforeRequests);
+    await page.click('#gesture-tap');
+    await expect(page.locator('#zoom-label')).toHaveText(range);
+    expect(await page.evaluate(() => localStorage.getItem('mappop.zoom'))).toBe(range.toLowerCase());
+  }
+  await page.click('#gesture-up'); await page.click('#gesture-down');
+  for (let i = 0; i < 7; i++) await page.click('#gesture-up');
+  await page.click('#gesture-tap');
+  await expect(page.locator('#zoom-label')).toHaveText('2x');
   await page.selectOption('#mode', 'mock-walk'); await page.click('#start');
   await expect(page.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'mock-walk');
   const before = Number(await page.locator('#map-preview').getAttribute('data-frame-count'));
@@ -255,7 +273,7 @@ try {
   await hosted.close();
   await hostedContext.close();
   expect(errors).toEqual([]);
-  console.log('PASS: six-second blinking intro, native orientation and credits menu, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, saved zoom, mock walk, stop, error retention, mobile layout.');
+  console.log('PASS: six-second blinking intro, native orientation and credits menu, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, 1km/5km/10km/Widest, saved zoom, mock walk, stop, error retention, mobile layout.');
   console.log('Screenshots: artifacts/browser-{desktop,mobile,map-error}.png');
 } finally {
   await browser?.close();
