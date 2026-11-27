@@ -12,7 +12,7 @@ function harness() {
     start: vi.fn(async (onFix, onError) => { emit = onFix; error = onError; }), stop: vi.fn(async () => undefined),
   };
   const display: Display = { send: vi.fn(async () => 'success' as const), status: vi.fn(async () => undefined),
-    sendMarker: vi.fn(async () => 'success' as const), setZoomMenu: vi.fn(async () => undefined) };
+    sendMarker: vi.fn(async () => 'success' as const), setZoomMenu: vi.fn(async () => undefined), setVisible: vi.fn(async () => undefined) };
   const renderer: MapRenderer = { testImage: vi.fn(async () => image), map: vi.fn(async () => image) };
   const onFrame = vi.fn();
   const saveZoom = vi.fn(async () => undefined);
@@ -216,7 +216,7 @@ describe('glasses controls and marker pulses', () => {
     expect(h.controller.state.applyingZoom).toBe(true);
     expect(h.controller.state.zoom).toBe(17);
     expect(h.saveZoom).not.toHaveBeenCalled();
-    await h.controller.gesture('up'); await h.controller.gesture('up'); await h.controller.gesture('tap');
+    await h.controller.gesture('up'); await h.controller.gesture('up');
     expect(h.renderer.map).toHaveBeenCalledTimes(2);
     release(image); await flush();
     expect(h.controller.state.zoom).toBe(18);
@@ -231,7 +231,7 @@ describe('glasses controls and marker pulses', () => {
     await h.controller.stop();
   });
 
-  it('retains the old map and scale after zoom failure, and retries the requested scale on a tap', async () => {
+  it('retains the old map and scale after zoom failure, and can explicitly retry the requested scale', async () => {
     const h = await tracking(); await openMenu(h); await h.controller.gesture('up');
     vi.mocked(h.renderer.map).mockRejectedValueOnce(new AppError('map', '地図失敗'));
     await h.controller.gesture('tap'); await flush();
@@ -241,7 +241,7 @@ describe('glasses controls and marker pulses', () => {
     expect(h.saveZoom).not.toHaveBeenCalled();
     h.emit(moved(100)); await vi.advanceTimersByTimeAsync(6000);
     expect(h.renderer.map).toHaveBeenCalledTimes(2);
-    await h.controller.gesture('tap'); await flush();
+    await h.controller.retry(); await flush();
     expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 18, expect.any(AbortSignal));
     expect(h.controller.state.zoom).toBe(18);
     expect(h.controller.state.issue).toBeNull();
@@ -281,5 +281,54 @@ describe('glasses controls and marker pulses', () => {
     release('success'); await flush();
     expect(h.renderer.map).toHaveBeenCalledTimes(2);
     await h.controller.stop();
+  });
+});
+
+describe('tap visibility toggle', () => {
+  it('starts blank without GPS or rendering, then shows, hides, and reacquires on consecutive taps', async () => {
+    const h = harness(); h.controller.prepare('real');
+    expect(h.controller.state.visible).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
+    expect(h.renderer.map).not.toHaveBeenCalled();
+    await h.controller.gesture('tap'); h.emit(moved(0)); await flush();
+    expect(h.controller.state.visible).toBe(true);
+    expect(h.display.setVisible).toHaveBeenLastCalledWith(true);
+    await h.controller.gesture('tap');
+    expect(h.controller.state.visible).toBe(false);
+    expect(h.source.stop).toHaveBeenCalledTimes(1);
+    expect(h.display.setVisible).toHaveBeenLastCalledWith(false);
+    const sends = vi.mocked(h.display.sendMarker).mock.calls.length;
+    await h.controller.resume(); await vi.advanceTimersByTimeAsync(6000);
+    expect(h.source.start).toHaveBeenCalledTimes(1);
+    expect(h.display.sendMarker).toHaveBeenCalledTimes(sends);
+    await h.controller.gesture('tap'); h.emit(moved(100)); await flush();
+    expect(h.source.start).toHaveBeenCalledTimes(2);
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 17, expect.any(AbortSignal));
+    await h.controller.stop();
+  });
+
+  it('can hide while a zoom is loading and never displays its late completion', async () => {
+    const h = await tracking(); await openMenu(h); await h.controller.gesture('up');
+    let release!: (frame: Frame) => void;
+    vi.mocked(h.renderer.map).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await h.controller.gesture('tap');
+    expect(h.controller.state.applyingZoom).toBe(true);
+    await h.controller.gesture('tap');
+    release(image); await flush();
+    expect(h.controller.state.visible).toBe(false);
+    expect(h.onFrame).toHaveBeenCalledTimes(1);
+    expect(h.saveZoom).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the latest toggle when taps arrive before the display has finished opening', async () => {
+    const h = harness(); h.controller.prepare('real');
+    let release!: () => void;
+    vi.mocked(h.display.setVisible).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const opening = h.controller.gesture('tap');
+    await h.controller.gesture('tap');
+    release(); await opening;
+    expect(h.controller.state.visible).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
   });
 });

@@ -39,7 +39,7 @@ export class MapPopController {
   readonly state: AppState = {
     mode: 'real', connection: 'connecting', phase: 'idle', running: false,
     fix: null, lastReceivedAt: null, lastSentAt: null, sendResult: '未送信', stale: false, issue: null, notices: [],
-    zoom: CONFIG.zoom, zoomMenu: null, applyingZoom: false, markerVisible: true,
+    zoom: CONFIG.zoom, zoomMenu: null, applyingZoom: false, markerVisible: true, visible: false,
   };
   private session: Session | null = null;
   private cleanup: Promise<void> = Promise.resolve();
@@ -52,10 +52,11 @@ export class MapPopController {
 
   private emit(): void {
     this.deps.onChange({ ...this.state, notices: [...this.state.notices] });
+    if (!this.state.visible) return;
     const issue = this.state.issue;
     const message = issue ? {
-      permission: '位置情報の許可が必要', location: '測位失敗 · タップで再試行',
-      map: '地図エラー · タップで再試行', image: '画像エラー · タップで再試行',
+      permission: '位置情報の許可が必要', location: '測位失敗 · 再表示で再試行',
+      map: '地図エラー · 再表示で再試行', image: '画像エラー · 再表示で再試行',
       connection: '接続エラー · 開き直してください',
     }[issue.kind] : this.state.zoomMenu !== null ? '上下で倍率 · タップ確定'
       : this.state.applyingZoom ? '倍率を変更中'
@@ -75,6 +76,11 @@ export class MapPopController {
 
   restoreZoom(zoom: number | null): void {
     if (!this.session && zoom !== null && ZOOM_LEVELS.includes(zoom)) this.state.zoom = zoom;
+  }
+
+  prepare(mode: Mode): void {
+    this.state.mode = mode;
+    this.emit();
   }
 
   private active(session: Session): boolean { return this.session === session && !session.abort.signal.aborted; }
@@ -101,7 +107,10 @@ export class MapPopController {
     const generation = ++this.generation;
     this.terminate();
     this.state.running = false;
-    await this.cleanup;
+    this.state.visible = true;
+    this.emit();
+    try { await Promise.all([this.cleanup, this.deps.display.setVisible(true)]); }
+    catch (error) { if (generation === this.generation) this.fail(error); return; }
     if (generation !== this.generation) return;
     const session: Session = { mode, abort: new AbortController(), renderAbort: null, source: null, busy: false,
       pending: null, displayed: null, frame: null, renderedAt: 0, timer: null, blink: null, watchdog: null,
@@ -263,11 +272,14 @@ export class MapPopController {
   reportError(error: unknown): void { this.fail(error); }
 
   async stop(): Promise<void> {
-    this.generation++;
+    const generation = ++this.generation;
     this.terminate();
-    Object.assign(this.state, { running: false, phase: 'stopped', stale: false, applyingZoom: false });
+    Object.assign(this.state, { running: false, phase: 'stopped', stale: false, applyingZoom: false, visible: false });
     this.emit();
-    await this.cleanup;
+    // Clear immediately; GPS cleanup may still be waiting on the native host.
+    await Promise.all([this.cleanup, this.deps.display.setVisible(false).catch(error => {
+      if (generation === this.generation) this.fail(error);
+    })]);
   }
 
   async retry(): Promise<void> {
@@ -300,7 +312,6 @@ export class MapPopController {
       else { this.firstScrollAt = null; await this.deps.onExitRequest?.(); }
       return;
     }
-    if (this.state.applyingZoom) return;
     if (gesture === 'tap') {
       this.firstScrollAt = null;
       if (this.state.zoomMenu !== null) {
@@ -308,9 +319,11 @@ export class MapPopController {
         this.closeMenu();
         if (zoom !== this.state.zoom && this.session && this.state.fix) this.requestRender(this.session, zoom);
         else this.emit();
-      } else await this.retry();
+      } else if (this.state.visible) await this.stop();
+      else await this.start(this.state.mode);
       return;
     }
+    if (this.state.applyingZoom || !this.state.visible) return;
     if (!this.session?.frame || this.state.mode === 'test-image') return;
     if (this.state.zoomMenu !== null) {
       const index = ZOOM_LEVELS.indexOf(this.state.zoomMenu);

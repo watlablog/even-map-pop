@@ -21,6 +21,11 @@ try {
       headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture });
   });
   await page.goto('http://127.0.0.1:5175/');
+  await expect(page.locator('#connection')).toHaveText('ブラウザプレビュー');
+  await expect(page.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
+  expect(await page.locator('#map-preview canvas').count()).toBe(0);
+  await expect(page.locator('.idle-prompt')).toHaveText('MapPopタップで地図を表示する');
+  await page.click('#start');
   await expect(page.locator('#map-preview canvas')).toBeVisible();
   await expect(page.locator('#connection')).toHaveText('ブラウザプレビュー');
   await expect(page.locator('#send-result')).toContainText('G2未送信');
@@ -86,7 +91,7 @@ try {
   await expect(page.locator('#zoom-preview')).toBeHidden();
   expect(await page.evaluate(() => localStorage.getItem('mappop.zoom'))).toBe('18');
   await page.reload();
-  await expect(page.locator('#map-preview canvas')).toBeVisible();
+  await expect(page.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
   await expect(page.locator('#zoom-label')).toHaveText('2x');
   await page.selectOption('#mode', 'mock-walk'); await page.click('#start');
   await expect(page.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'mock-walk');
@@ -94,7 +99,7 @@ try {
   await expect.poll(async () => Number(await page.locator('#map-preview').getAttribute('data-frame-count')),
     { timeout: 15000 }).toBeGreaterThan(before);
   await page.click('#stop');
-  await expect(page.locator('#phase')).toHaveText('停止しました');
+  await expect(page.locator('#phase')).toHaveText('非表示 · タップで表示');
   const stopped = await page.locator('#map-preview').getAttribute('data-frame-count');
   await page.waitForTimeout(5500);
   expect(await page.locator('#map-preview').getAttribute('data-frame-count')).toBe(stopped);
@@ -114,6 +119,7 @@ try {
     status: 503, headers: { 'access-control-allow-origin': '*' }, body: 'Unavailable',
   }));
   await failing.goto('http://127.0.0.1:5175/');
+  await failing.click('#start');
   await expect(failing.locator('#map-preview canvas')).toBeVisible();
   await failing.selectOption('#mode', 'mock-static'); await failing.click('#start');
   await expect(failing.locator('#phase')).toHaveText('地図エラー');
@@ -128,11 +134,12 @@ try {
     status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
   }));
   await hostedContext.addInitScript(() => {
-    const stats = { starts: 0, gets: 0, stops: 0, images: [], location: null, event: null };
+    const stats = { starts: 0, gets: 0, stops: 0, images: [], layouts: [], location: null, event: null };
     window.__native = stats;
     const bridge = {
       _ready: true,
-      createStartUpPageContainer: async () => 0,
+      createStartUpPageContainer: async layout => { stats.layouts.push(layout); return 0; },
+      rebuildPageContainer: async layout => { stats.layouts.push(layout); return true; },
       getLocalStorage: async () => null,
       setLocalStorage: async () => true,
       textContainerUpgrade: async () => true,
@@ -151,6 +158,10 @@ try {
   hosted.on('pageerror', error => errors.push(error.message));
   await hosted.goto('http://127.0.0.1:5175/');
   await expect(hosted.locator('#connection')).toHaveText('Even App 接続済み');
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
+  expect(await hosted.evaluate(() => ({ starts: window.__native.starts, images: window.__native.images.filter(id => id !== 8).length }))).toEqual({ starts: 0, images: 0 });
+  expect(await hosted.evaluate(() => window.__native.layouts.at(-1).containerTotalNum)).toBe(3);
+  await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'real');
   expect(await hosted.evaluate(() => ({ starts: window.__native.starts, gets: window.__native.gets }))).toEqual({ starts: 1, gets: 1 });
   await expect(hosted.locator('#map-preview')).toHaveAttribute('data-marker-visible', 'false');
@@ -165,10 +176,20 @@ try {
   expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(1);
   await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#zoom-label')).toHaveText('2x');
+  await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
+  await expect.poll(() => hosted.evaluate(() => window.__native.layouts.at(-1).containerTotalNum)).toBe(3);
+  const hiddenImages = await hosted.evaluate(() => window.__native.images.length);
+  await hosted.waitForTimeout(1200);
+  expect(await hosted.evaluate(() => window.__native.images.length)).toBe(hiddenImages);
+  expect(await hosted.evaluate(() => window.__native.stops)).toBe(1);
+  await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
+  await expect(hosted.locator('#map-preview canvas')).toBeVisible();
+  expect(await hosted.evaluate(() => window.__native.starts)).toBe(2);
   await hosted.close();
   await hostedContext.close();
   expect(errors).toEqual([]);
-  console.log('PASS: fixed image, mock map/walk, marker-only blinking, deferred zoom, saved zoom, cache, stop, error retention, mobile layout, automatic real-mode startup/input with a simulated SDK host.');
+  console.log('PASS: idle brand and tap hint, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, saved zoom, mock walk, stop, error retention, mobile layout.');
   console.log('Screenshots: artifacts/browser-{desktop,mobile,map-error}.png');
 } finally {
   await browser?.close();

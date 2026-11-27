@@ -39,6 +39,7 @@ export interface AppState {
   zoomMenu: number | null;
   applyingZoom: boolean;
   markerVisible: boolean;
+  visible: boolean;
 }
 
 export interface LocationSource {
@@ -47,6 +48,7 @@ export interface LocationSource {
 }
 
 export interface Display {
+  setVisible(visible: boolean): Promise<void>;
   send(frame: Frame, signal: AbortSignal, markerVisible?: boolean): Promise<'success' | 'preview'>;
   sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'>;
   setZoomMenu(zoom: number | null): Promise<void>;

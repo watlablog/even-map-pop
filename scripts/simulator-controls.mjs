@@ -47,6 +47,24 @@ async function waitZoom(zoom) {
 }
 
 await mkdir('artifacts', { recursive: true });
+const isIdle = png => {
+  let topPixels = 0;
+  let brandPixels = 0;
+  for (let y = 0; y < 288; y++) for (let x = 0; x < 576; x++) {
+    if (!png.data[(y * 576 + x) * 4 + 3]) continue;
+    if (y >= 72) return false;
+    topPixels++;
+    if (x >= 16 && x < 88 && y >= 8 && y < 28) brandPixels++;
+  }
+  return topPixels > 50 && brandPixels > 10;
+};
+check(isIdle(await screenshot()), 'Start a fresh simulator: startup must show only the brand and top hint');
+await save('startup-blank', await screenshot());
+await input('click');
+for (let attempt = 0; attempt < 50; attempt++) {
+  if ((await logs()).some(entry => entry.message.includes('frame mode=mock-static'))) break;
+  await pause(500);
+}
 const initialLog = (await logs()).filter(entry => entry.message.includes('[MapPop] frame mode=')).at(-1);
 check(initialLog?.message.includes('mock-static'), 'Start a fresh simulator in mock-static mode and wait for the first map');
 const initial = await screenshot();
@@ -88,7 +106,21 @@ await save('2x', close);
 await input('up'); await input('down');
 await pause(10100);
 check(leftPixels(await screenshot()) === 0, 'Menu did not close after ten seconds without input');
+await input('click');
+for (let attempt = 0; attempt < 30 && !isIdle(await screenshot()); attempt++) await pause(100);
+check(isIdle(await screenshot()), 'Tap did not restore the idle instructions');
+await pause(1500);
+check(isIdle(await screenshot()), 'Old map work repainted the idle screen');
+await save('hidden', await screenshot());
+const framesAtHide = (await logs()).filter(entry => entry.message.includes('[MapPop] frame mode=')).length;
+await input('click');
+for (let attempt = 0; attempt < 50; attempt++) {
+  if ((await logs()).filter(entry => entry.message.includes('[MapPop] frame mode=')).length > framesAtHide) break;
+  await pause(500);
+}
+check(!isIdle(await screenshot()), 'A third tap did not restore the map');
+await save('reshown', await screenshot());
 const entries = await logs();
 await writeFile('artifacts/simulator-controls-console.json', JSON.stringify(entries, null, 2));
 check(!entries.some(entry => entry.level === 'error' || /\[uncaught\]|\[unhandledrejection\]/.test(entry.message)), 'Simulator console has errors');
-console.log('PASS: G2 marker-only blinking, two-scroll activation, deferred zoom, cancellation, 0.25x → 2x confirmation, timeout, no console errors.');
+console.log('PASS: small brand and tap hint, tap show/hide/show, marker blinking, two-scroll zoom selection, cancellation, 0.25x → 2x, timeout, no console errors.');

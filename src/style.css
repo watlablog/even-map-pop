@@ -36,6 +36,10 @@ h1 { font-size: clamp(29px, 4vw, 42px); line-height: 1.65; font-weight: 600; let
 .gesture-controls button { background: #f5f6f1; border: 1px solid #d9e0d2; border-radius: 4px; padding: 7px; color: #294136; font-size: 10px; }
 .map-preview { width: 288px; max-width: 100%; aspect-ratio: 2; display: grid; place-items: center; }
 .map-preview canvas { display: block; width: 100%; height: auto; filter: sepia(1) saturate(2.3) hue-rotate(42deg) brightness(.86); }
+.map-preview.display-hidden > canvas { visibility: hidden; }
+.idle-prompt { align-self: start; justify-self: start; color: #b1d698; padding-top: 8px; }
+.idle-prompt small { font-size: 10px; }
+.idle-prompt p { font-size: 12px; margin-top: 10px; }
 .empty { font-size: 11px; color: #658467; }
 .lens-corner { position: absolute; width: 17px; height: 17px; border-color: #39523d; border-style: solid; }
 .top-left { left: 0; top: 0; border-width: 1px 0 0 1px; }

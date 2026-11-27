@@ -8,6 +8,9 @@ import { CONFIG, TILE_PROVIDER, ZOOM_LEVELS, zoomLabel } from './config';
 import { SerialQueue, withTimeout, abortError } from './async';
 import { AppError } from './types';
 import type { Connection, Display, Frame, Gesture, MarkerImage, Mode } from './types';
+import brandPng from './assets/mappop-label.png?inline';
+
+const BRAND_BYTES = Uint8Array.from(atob(brandPng.split(',')[1]), value => value.charCodeAt(0));
 
 declare global {
   interface Window {
@@ -43,6 +46,8 @@ export class GlassesDisplay implements Display {
   private textContents = new Map<number, string>();
   private menuRevision = 0;
   private disposed = false;
+  private visible = false;
+  private visibilityRevision = 0;
 
   constructor(
     private readonly onConnection: (value: Connection) => void,
@@ -55,8 +60,42 @@ export class GlassesDisplay implements Display {
 
   private setConnection(value: Connection): void { this.connection = value; this.onConnection(value); }
 
+  private layout(visible: boolean) {
+    const layout = {
+      containerTotalNum: 7,
+      textObject: [
+        new TextContainerProperty({ containerID: 1, containerName: 'events', xPosition: 0, yPosition: 0, width: 576, height: 288,
+          content: ' ', isEventCapture: 1, zOrderIndex: 1, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 3, containerName: 'title', xPosition: 16, yPosition: 8, width: 544, height: 32,
+          content: 'MapPop · N ↑', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 4, containerName: 'status', xPosition: 16, yPosition: 204, width: 544, height: 32,
+          content: '測位待ち', isEventCapture: 0, zOrderIndex: 4, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 5, containerName: 'credit', xPosition: 16, yPosition: 248, width: 544, height: 32,
+          content: ' ', isEventCapture: 0, zOrderIndex: 5, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 7, containerName: 'zoomChoices', xPosition: 8, yPosition: 44, width: 128, height: 156,
+          content: ' ', isEventCapture: 0, zOrderIndex: 6, paddingLength: 0 }),
+      ],
+      imageObject: [
+        new ImageContainerProperty({ containerID: 2, containerName: 'map', xPosition: 144, yPosition: 52,
+          width: CONFIG.width, height: CONFIG.height, zOrderIndex: 2 }),
+        new ImageContainerProperty({ containerID: 6, containerName: 'marker', xPosition: 288 - CONFIG.markerSize / 2,
+          yPosition: 124 - CONFIG.markerSize / 2, width: CONFIG.markerSize, height: CONFIG.markerSize, zOrderIndex: 7 }),
+      ],
+    };
+    return visible ? layout : {
+      containerTotalNum: 3,
+      textObject: [layout.textObject[0], new TextContainerProperty({
+        containerID: 9, containerName: 'hint', xPosition: 16, yPosition: 36, width: 544, height: 32,
+        content: 'タップで地図を表示する', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0,
+      })],
+      imageObject: [new ImageContainerProperty({ containerID: 8, containerName: 'brand',
+        xPosition: 16, yPosition: 8, width: 72, height: 20, zOrderIndex: 2 })],
+    };
+  }
+
   async connect(): Promise<void> {
     this.disposed = false;
+    this.visible = false;
     this.setConnection('connecting');
     try {
       if (!window.flutter_inappwebview?.callHandler) {
@@ -65,42 +104,23 @@ export class GlassesDisplay implements Display {
       }
       const bridge = await withTimeout(waitForEvenAppBridge(), CONFIG.bridgeTimeoutMs, 'Even Appとの接続がタイムアウトしました。');
       this.bridge = bridge;
-      const layout = {
-        containerTotalNum: 7,
-        textObject: [
-          new TextContainerProperty({ containerID: 1, containerName: 'events', xPosition: 0, yPosition: 0, width: 576, height: 288,
-            content: ' ', isEventCapture: 1, zOrderIndex: 1, paddingLength: 0 }),
-          new TextContainerProperty({ containerID: 3, containerName: 'title', xPosition: 16, yPosition: 8, width: 544, height: 32,
-            content: 'MapPop · N ↑', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0 }),
-          new TextContainerProperty({ containerID: 4, containerName: 'status', xPosition: 16, yPosition: 204, width: 544, height: 32,
-            content: '測位待ち', isEventCapture: 0, zOrderIndex: 4, paddingLength: 0 }),
-          new TextContainerProperty({ containerID: 5, containerName: 'credit', xPosition: 16, yPosition: 248, width: 544, height: 32,
-            content: ' ', isEventCapture: 0, zOrderIndex: 5, paddingLength: 0 }),
-          new TextContainerProperty({ containerID: 7, containerName: 'zoomChoices', xPosition: 8, yPosition: 44, width: 128, height: 156,
-            content: ' ', isEventCapture: 0, zOrderIndex: 6, paddingLength: 0 }),
-        ],
-        imageObject: [
-          new ImageContainerProperty({ containerID: 2, containerName: 'map', xPosition: 144, yPosition: 52,
-            width: CONFIG.width, height: CONFIG.height, zOrderIndex: 2 }),
-          new ImageContainerProperty({ containerID: 6, containerName: 'marker', xPosition: 288 - CONFIG.markerSize / 2,
-            yPosition: 124 - CONFIG.markerSize / 2, width: CONFIG.markerSize, height: CONFIG.markerSize, zOrderIndex: 7 }),
-        ],
-      };
+      const layout = this.layout(false);
       if (!window.__mappopPageCreated) {
         const result = await withTimeout(bridge.createStartUpPageContainer(new CreateStartUpPageContainer(layout)),
           CONFIG.bridgeTimeoutMs, 'G2画面の作成がタイムアウトしました。終了して開き直してください。');
         if (result !== StartUpPageCreateResult.success) throw new Error(`画面作成: ${result}`);
         window.__mappopPageCreated = true;
-      } else if (window.__mappopLayoutVersion !== 2) {
+      } else {
         const rebuilt = await withTimeout(bridge.rebuildPageContainer(new RebuildPageContainer(layout)),
           CONFIG.bridgeTimeoutMs, 'G2画面を更新できません。終了して開き直してください。');
         if (!rebuilt) throw new Error('G2画面を更新できません。終了して開き直してください。');
       }
-      window.__mappopLayoutVersion = 2;
+      window.__mappopLayoutVersion = 3;
       this.textContents.clear();
       this.unsubscribers.splice(0).forEach(unsubscribe => unsubscribe());
       this.unsubscribers.push(bridge.onEvenHubEvent(event => this.handleEvent(event)));
       this.setConnection('connected');
+      await this.images.run(() => this.nativeImage(8, 'brand', BRAND_BYTES, new AbortController().signal));
     } catch (error) {
       this.setConnection('error');
       throw new AppError('connection', error instanceof Error ? error.message : 'Even Appに接続できません。');
@@ -109,8 +129,29 @@ export class GlassesDisplay implements Display {
 
   setMode(mode: Mode): void { this.mode = mode; }
 
+  async setVisible(visible: boolean): Promise<void> {
+    this.visible = visible;
+    const revision = ++this.visibilityRevision;
+    this.menuRevision++;
+    // Wait for any native image already in flight, then drain text writes before
+    // replacing the page. Old image/status work cannot repaint a hidden screen.
+    await this.images.run(() => this.text.run(async () => {
+      if (revision !== this.visibilityRevision || this.disposed || this.connection === 'preview') return;
+      const bridge = this.appBridge;
+      if (!bridge) throw new AppError('connection', 'G2に接続されていません。開き直してください。');
+      const rebuilt = await withTimeout(bridge.rebuildPageContainer(new RebuildPageContainer(this.layout(visible))),
+        CONFIG.bridgeTimeoutMs, 'G2の表示を切り替えられません。開き直してください。');
+      if (!rebuilt) throw new AppError('image', 'G2の表示を切り替えられません。開き直してください。');
+      this.textContents.clear();
+      if (!visible && revision === this.visibilityRevision) {
+        await this.nativeImage(8, 'brand', BRAND_BYTES, new AbortController().signal);
+      }
+    }));
+  }
+
   async send(frame: Frame, signal: AbortSignal, markerVisible = true): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
+      if (!this.visible) throw abortError();
       if (this.connection === 'preview') return 'preview';
       await this.nativeImage(2, 'map', frame.bytes, signal);
       await this.nativeImage(6, 'marker', frame.marker[markerVisible ? 'on' : 'off'].bytes, signal);
@@ -127,6 +168,7 @@ export class GlassesDisplay implements Display {
 
   async sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
+      if (!this.visible) throw abortError();
       if (this.connection === 'preview') return 'preview';
       await this.nativeImage(6, 'marker', marker.bytes, signal);
       return 'success';
@@ -134,7 +176,7 @@ export class GlassesDisplay implements Display {
   }
 
   private async nativeImage(id: number, name: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) throw abortError();
+    if (signal.aborted || (!this.visible && id !== 8)) throw abortError();
     const bridge = this.appBridge;
     if (!bridge) throw new AppError('connection', 'G2に接続されていません。終了して開き直してください。');
     if (this.imageTimedOut) throw new AppError('image', '画像送信の応答がありません。G2で終了し、MapPopを開き直してください。');
@@ -148,29 +190,29 @@ export class GlassesDisplay implements Display {
       throw new AppError('image', `${error instanceof Error ? error.message : '画像送信失敗'} 終了して開き直してください。`);
     }
     if (signal.aborted) throw abortError();
-    if (result !== ImageRawDataUpdateResult.success) throw new AppError('image', `G2画像送信: ${result}。タップで再試行してください。`);
+    if (result !== ImageRawDataUpdateResult.success) throw new AppError('image', `G2画像送信: ${result}。非表示にして再表示してください。`);
   }
 
   async setZoomMenu(zoom: number | null): Promise<void> {
     const revision = ++this.menuRevision;
     const content = zoom === null ? ' ' : ZOOM_LEVELS.map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');
     await this.text.run(async () => {
-      if (revision !== this.menuRevision || this.disposed) return;
+      if (revision !== this.menuRevision || this.disposed || !this.visible) return;
       await this.upgrade(7, 'zoomChoices', content);
     });
   }
 
   async status(content: string): Promise<void> {
-    if (!this.appBridge || this.disposed) return;
+    if (!this.appBridge || this.disposed || !this.visible) return;
     await this.text.run(() => this.upgrade(4, 'status', content));
   }
 
   private async upgrade(id: number, name: string, content: string): Promise<void> {
-    if (!this.appBridge || this.disposed || this.textContents.get(id) === content) return;
+    if (!this.appBridge || this.disposed || !this.visible || this.textContents.get(id) === content) return;
     const upgraded = await withTimeout(this.bridge!.textContainerUpgrade(new TextContainerUpgrade({
       containerID: id, containerName: name, content,
     })), CONFIG.bridgeTimeoutMs, 'G2の状態表示を更新できません。');
-    if (!upgraded) throw new AppError('image', `G2の${name === 'credit' ? '出典' : 'テキスト'}表示を更新できません。タップで再試行してください。`);
+    if (!upgraded) throw new AppError('image', `G2の${name === 'credit' ? '出典' : 'テキスト'}表示を更新できません。非表示にして再表示してください。`);
     this.textContents.set(id, content);
   }
 

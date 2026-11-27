@@ -84,7 +84,7 @@ export class CompanionUI {
     }[state.issue.kind] : state.stale ? '位置更新なし' : {
       idle: '準備完了', locating: '測位待ち', rendering: '画像を更新中', tracking: '表示中', stopped: '停止しました', error: 'エラー',
     }[state.phase];
-    this.element('phase').textContent = phase;
+    this.element('phase').textContent = !state.visible ? '非表示 · タップで表示' : phase;
     if (!state.issue && state.applyingZoom) this.element('phase').textContent = '倍率を変更中';
     this.element('status-detail').textContent = state.connection === 'preview'
       ? 'この画面でのみ表示します。G2には送信していません。'
@@ -104,6 +104,14 @@ export class CompanionUI {
     this.element('zoom-preview').textContent = ZOOM_LEVELS.map(zoom => `${zoom === state.zoomMenu ? '>' : ' '} ${zoomLabel(zoom)}`).join('\n');
     this.element('map-preview').dataset.zoom = String(state.zoom);
     this.element('map-preview').dataset.markerVisible = String(state.markerVisible);
+    this.element('map-preview').dataset.visible = String(state.visible);
+    this.element('map-preview').classList.toggle('display-hidden', !state.visible);
+    if (!state.visible) {
+      this.element('map-preview').innerHTML = '<div class="idle-prompt"><small>MapPop</small><p>タップで地図を表示する</p></div>';
+      this.element('attribution').hidden = true;
+      this.element('zoom-preview').hidden = true;
+      this.element('frame-mode').textContent = '非表示';
+    }
     this.element('stale-note').hidden = !state.stale;
     this.element('stale-note').textContent = state.lastReceivedAt === null ? ''
       : `最後の位置受信から${Math.floor((Date.now() - state.lastReceivedAt) / 1000)}秒。静止中も位置イベントが届かない場合があります。`;

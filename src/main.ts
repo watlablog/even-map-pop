@@ -80,12 +80,11 @@ try {
   await display.connect();
   try { controller.restoreZoom(await display.restoreZoom()); }
   catch { controller.notice('保存済みの倍率を読み込めません。1xで開始します。'); }
-  // Connected glasses start real tracking immediately. Browser preview stays
-  // local, and explicit mock URLs are available for reproducible checks.
+  // Prepare the mode, but keep glasses blank and GPS off until the first tap.
   const requested = new URLSearchParams(location.search).get('mode');
   const initialMode: Mode = requested === 'mock-static' || requested === 'mock-walk' ? requested
     : requested === 'test-image' || !display.appBridge ? 'test-image' : 'real';
   ui.mode = initialMode;
-  await controller.start(initialMode);
+  controller.prepare(initialMode);
   console.info('[MapPop] ready');
 } catch (error) { controller.reportError(error); }
