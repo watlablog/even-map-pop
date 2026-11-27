@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MapPopController } from '../src/controller';
-import { MOCK_ORIGIN } from '../src/config';
+import { CONFIG, MOCK_ORIGIN } from '../src/config';
 import { AppError } from '../src/types';
 import type { Display, Fix, Frame, LocationSource, MapRenderer } from '../src/types';
 import { image } from './fixtures';
@@ -12,13 +12,15 @@ function harness() {
     start: vi.fn(async (onFix, onError) => { emit = onFix; error = onError; }), stop: vi.fn(async () => undefined),
   };
   const display: Display = { send: vi.fn(async () => 'success' as const), status: vi.fn(async () => undefined),
-    sendMarker: vi.fn(async () => 'success' as const), setZoomMenu: vi.fn(async () => undefined), setVisible: vi.fn(async () => undefined) };
+    sendMarker: vi.fn(async () => 'success' as const), setZoomMenu: vi.fn(async () => undefined), setVisible: vi.fn(async () => undefined),
+    setIntro: vi.fn(async () => undefined), setOrientation: vi.fn(async () => undefined), setCredits: vi.fn(async () => undefined) };
   const renderer: MapRenderer = { testImage: vi.fn(async () => image), map: vi.fn(async () => image) };
   const onFrame = vi.fn();
   const saveZoom = vi.fn(async () => undefined);
+  const saveOrientation = vi.fn(async () => undefined);
   const onExitRequest = vi.fn(async () => undefined);
-  const controller = new MapPopController({ display, renderer, sourceFor: () => source, onChange: vi.fn(), onFrame, saveZoom, onExitRequest });
-  return { controller, source, display, renderer, onFrame, saveZoom, onExitRequest, emit: (fix: Fix) => emit(fix), error: (failure: unknown) => error(failure) };
+  const controller = new MapPopController({ display, renderer, sourceFor: () => source, onChange: vi.fn(), onFrame, saveZoom, saveOrientation, onExitRequest });
+  return { controller, source, display, renderer, onFrame, saveZoom, saveOrientation, onExitRequest, emit: (fix: Fix) => emit(fix), error: (failure: unknown) => error(failure) };
 }
 const moved = (meters: number): Fix => ({ ...MOCK_ORIGIN, latitude: MOCK_ORIGIN.latitude + meters / 111195 });
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -181,7 +183,7 @@ describe('glasses controls and marker pulses', () => {
     for (let i = 0; i < 8; i++) await h.controller.gesture('up');
     expect(h.controller.state.zoomMenu).toBe(19);
     for (let i = 0; i < 8; i++) await h.controller.gesture('down');
-    expect(h.controller.state.zoomMenu).toBe(15);
+    expect(h.controller.state.zoomMenu).toBe('widest');
     expect(h.controller.state.zoom).toBe(17);
     expect(h.renderer.map).toHaveBeenCalledTimes(1);
     await h.controller.gesture('double-tap');
@@ -212,7 +214,7 @@ describe('glasses controls and marker pulses', () => {
     let release!: (frame: Frame) => void;
     vi.mocked(h.renderer.map).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     await h.controller.gesture('tap');
-    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(2), 18, expect.any(AbortSignal));
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(2), 18, expect.any(AbortSignal), 0);
     expect(h.controller.state.applyingZoom).toBe(true);
     expect(h.controller.state.zoom).toBe(17);
     expect(h.saveZoom).not.toHaveBeenCalled();
@@ -242,7 +244,7 @@ describe('glasses controls and marker pulses', () => {
     h.emit(moved(100)); await vi.advanceTimersByTimeAsync(6000);
     expect(h.renderer.map).toHaveBeenCalledTimes(2);
     await h.controller.retry(); await flush();
-    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 18, expect.any(AbortSignal));
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 18, expect.any(AbortSignal), 0);
     expect(h.controller.state.zoom).toBe(18);
     expect(h.controller.state.issue).toBeNull();
     await h.controller.stop();
@@ -257,7 +259,7 @@ describe('glasses controls and marker pulses', () => {
     await h.controller.gesture('tap');
     expect(signal.aborted).toBe(true);
     release(image); await flush();
-    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(20), 18, expect.any(AbortSignal));
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(20), 18, expect.any(AbortSignal), 0);
     expect(h.display.send).toHaveBeenCalledTimes(2);
     expect(h.controller.state.zoom).toBe(18);
     await h.controller.stop();
@@ -266,7 +268,7 @@ describe('glasses controls and marker pulses', () => {
   it('restores only supported zoom levels before tracking and clears menu timers on exit', async () => {
     const h = harness(); h.controller.restoreZoom(19); h.controller.restoreZoom(99);
     await h.controller.start('real'); h.emit(moved(0)); await flush();
-    expect(h.renderer.map).toHaveBeenCalledWith(moved(0), 19, expect.any(AbortSignal));
+    expect(h.renderer.map).toHaveBeenCalledWith(moved(0), 19, expect.any(AbortSignal), 0);
     await openMenu(h); await h.controller.stop();
     expect(h.controller.state.zoomMenu).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
@@ -303,7 +305,7 @@ describe('tap visibility toggle', () => {
     expect(h.display.sendMarker).toHaveBeenCalledTimes(sends);
     await h.controller.gesture('tap'); h.emit(moved(100)); await flush();
     expect(h.source.start).toHaveBeenCalledTimes(2);
-    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 17, expect.any(AbortSignal));
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(100), 17, expect.any(AbortSignal), 0);
     await h.controller.stop();
   });
 
@@ -318,6 +320,7 @@ describe('tap visibility toggle', () => {
     expect(h.controller.state.visible).toBe(false);
     expect(h.onFrame).toHaveBeenCalledTimes(1);
     expect(h.saveZoom).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(CONFIG.introDurationMs);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -331,4 +334,167 @@ describe('tap visibility toggle', () => {
     expect(h.controller.state.visible).toBe(false);
     expect(h.source.start).not.toHaveBeenCalled();
   });
+});
+
+
+describe('intro and native menu', () => {
+  it('blinks both intro labels for six seconds, then stays completely blank without GPS', async () => {
+    const h = harness(); h.controller.prepare('real');
+    expect(h.controller.state.view).toBe('intro');
+    for (let second = 0; second < 6; second++) {
+      expect(h.controller.state.introVisible).toBe(second % 2 === 0);
+      expect(h.display.setIntro).toHaveBeenLastCalledWith(second % 2 === 0);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(h.controller.state.view).toBe('blank');
+    expect(h.controller.state.introVisible).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await h.controller.resume();
+    expect(h.controller.state.view).toBe('blank');
+  });
+
+  it('cancels intro work when tapped and restarts the six seconds on hide', async () => {
+    const h = harness(); h.controller.prepare('real');
+    await vi.advanceTimersByTimeAsync(2500);
+    await h.controller.gesture('tap'); h.emit(moved(0)); await flush();
+    const count = vi.mocked(h.display.setIntro).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(6500);
+    expect(h.display.setIntro).toHaveBeenCalledTimes(count);
+    await h.controller.gesture('tap');
+    expect(h.controller.state.introVisible).toBe(true);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(h.controller.state.view).toBe('blank');
+  });
+
+  it('pauses rendering under the native menu without restarting GPS and applies the action after dismissal', async () => {
+    const h = await tracking();
+    await h.controller.overlay(true);
+    await h.controller.nativeMenu('orientation');
+    expect(h.controller.state.orientation).toBe('north');
+    h.emit({ ...moved(30), accuracy: 5 }); await vi.advanceTimersByTimeAsync(5000);
+    expect(h.renderer.map).toHaveBeenCalledTimes(1);
+    expect(h.display.sendMarker).not.toHaveBeenCalled();
+    await h.controller.overlay(false); await flush();
+    expect(h.controller.state.orientation).toBe('travel');
+    expect(h.display.setOrientation).toHaveBeenCalledWith('travel');
+    expect(h.saveOrientation).toHaveBeenCalledWith('travel');
+    expect(h.source.start).toHaveBeenCalledTimes(1);
+    expect(h.source.stop).not.toHaveBeenCalled();
+    expect(h.renderer.map).toHaveBeenCalledTimes(2);
+    await h.controller.stop();
+  });
+
+  it('keeps orientation waiting until reliable motion, holds it at rest, and resets it on hide', async () => {
+    const h = harness(); h.controller.restoreOrientation('travel');
+    await h.controller.start('real'); h.emit({ ...moved(0), accuracy: 8 }); await flush();
+    expect(h.controller.state.bearing).toBeNull();
+    h.emit({ ...moved(12), accuracy: 8 }); await vi.advanceTimersByTimeAsync(5000);
+    expect(h.controller.state.bearing).toBeNull();
+    const east = { ...moved(0), longitude: MOCK_ORIGIN.longitude + 0.001, accuracy: 8 };
+    h.emit(east); await vi.advanceTimersByTimeAsync(5000);
+    expect(h.controller.state.bearing).toBeCloseTo(90, 2);
+    expect(h.controller.state.renderedBearing).toBeCloseTo(90, 2);
+    const angle = h.controller.state.bearing;
+    h.emit({ ...east, longitude: east.longitude + 0.00001 }); await flush();
+    expect(h.controller.state.bearing).toBe(angle);
+    await h.controller.gesture('tap');
+    expect(h.controller.state.bearing).toBeNull();
+    expect(h.controller.state.orientation).toBe('travel');
+    h.controller.dispose();
+  });
+
+  it('changes hidden orientation without displaying the map or extending the intro', async () => {
+    const h = harness(); h.controller.prepare('real');
+    await vi.advanceTimersByTimeAsync(4000);
+    await h.controller.overlay(true); await h.controller.nativeMenu('orientation');
+    await h.controller.overlay(false);
+    expect(h.controller.state.visible).toBe(false);
+    expect(h.source.start).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(h.controller.state.view).toBe('blank');
+  });
+
+  it('keeps GPS active in credits, supports paging/back, and resumes the latest fix', async () => {
+    const h = await tracking();
+    await h.controller.overlay(true); await h.controller.nativeMenu('credits'); await h.controller.overlay(false);
+    expect(h.controller.state.view).toBe('credits');
+    await h.controller.gesture('down');
+    expect(h.display.setCredits).toHaveBeenLastCalledWith(1);
+    h.emit(moved(80)); await vi.advanceTimersByTimeAsync(6000);
+    expect(h.renderer.map).toHaveBeenCalledTimes(1);
+    expect(h.source.stop).not.toHaveBeenCalled();
+    await h.controller.gesture('tap'); await flush();
+    expect(h.controller.state.view).toBe('map');
+    expect(vi.mocked(h.renderer.map).mock.lastCall?.[0]).toEqual(moved(80));
+    await h.controller.stop();
+  });
+
+  it('returns from credits to an expired blank screen, without restarting the intro', async () => {
+    const h = harness(); h.controller.prepare('real');
+    await h.controller.nativeMenu('credits'); await vi.advanceTimersByTimeAsync(7000);
+    await h.controller.gesture('double-tap');
+    expect(h.controller.state.view).toBe('blank');
+    expect(h.display.setIntro).toHaveBeenLastCalledWith(false);
+    expect(h.onExitRequest).not.toHaveBeenCalled();
+    expect(h.source.start).not.toHaveBeenCalled();
+  });
+
+  it('resolves Widest only on confirmation and persists the selection rather than its resolved zoom', async () => {
+    const h = await tracking(); await openMenu(h);
+    for (let i = 0; i < 3; i++) await h.controller.gesture('down');
+    expect(h.controller.state.zoomMenu).toBe('widest');
+    expect(h.renderer.map).toHaveBeenCalledTimes(1);
+    await h.controller.gesture('tap'); await flush();
+    expect(h.renderer.map).toHaveBeenLastCalledWith(moved(0), 7, expect.any(AbortSignal), 0);
+    expect(h.controller.state.zoom).toBe('widest');
+    expect(h.saveZoom).toHaveBeenCalledWith('widest');
+    await h.controller.stop();
+  });
+});
+
+it('starts the hide intro while native GPS cleanup is still pending', async () => {
+  const h = await tracking();
+  let release!: () => void;
+  vi.mocked(h.source.stop).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const hiding = h.controller.gesture('tap'); await flush();
+  expect(h.controller.state.introVisible).toBe(true);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(h.controller.state.view).toBe('blank');
+  release(); await hiding;
+  expect(h.controller.state.view).toBe('blank');
+});
+
+it('restores the old map before attempting a direction change that can fail', async () => {
+  const h = await tracking();
+  const events: string[] = [];
+  vi.mocked(h.display.send).mockImplementation(async () => { events.push('restore'); return 'success'; });
+  vi.mocked(h.renderer.map).mockImplementationOnce(async () => { events.push('render'); throw new AppError('map', 'offline'); });
+  await h.controller.overlay(true); await h.controller.nativeMenu('orientation'); await h.controller.overlay(false); await flush();
+  expect(events).toEqual(['restore', 'render']);
+  expect(h.controller.state.renderedBearing).toBe(0);
+  expect(h.controller.state.issue?.kind).toBe('map');
+  await h.controller.stop();
+});
+
+it('clears scale choices when the native overlay interrupts scale selection', async () => {
+  const h = await tracking(); await openMenu(h);
+  await h.controller.overlay(true); await h.controller.overlay(false);
+  expect(h.controller.state.view).toBe('map');
+  expect(h.controller.state.zoomMenu).toBeNull();
+  expect(h.display.setZoomMenu).toHaveBeenLastCalledWith(null);
+  await h.controller.stop();
+});
+
+it('restores a test image completed while the native menu is open', async () => {
+  const h = harness();
+  let release!: (frame: Frame) => void;
+  vi.mocked(h.renderer.testImage).mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const starting = h.controller.start('test-image'); await flush();
+  await h.controller.overlay(true); release(image); await starting;
+  expect(h.display.send).not.toHaveBeenCalled();
+  await h.controller.overlay(false); await flush();
+  expect(h.display.send).toHaveBeenCalledTimes(1);
+  expect(h.controller.state.phase).toBe('tracking');
+  await h.controller.stop();
 });

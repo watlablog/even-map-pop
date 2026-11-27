@@ -1,8 +1,9 @@
 import { CONFIG, ZOOM_LEVELS, zoomLabel } from './config';
-import { distanceMeters, shouldUpdate, validFix } from './geo';
+import { bearingDegrees, distanceMeters, reliableMovement, resolveZoom, shouldUpdate, validFix } from './geo';
 import { isAbort } from './async';
 import { AppError } from './types';
-import type { AppState, Display, Fix, Frame, Gesture, LocationSource, MapRenderer, Mode } from './types';
+import { CREDIT_PAGES } from './credits';
+import type { AppState, Display, Fix, Frame, Gesture, LocationSource, MapRenderer, MenuAction, Mode, Orientation, Zoom } from './types';
 
 interface Session {
   abort: AbortController;
@@ -18,9 +19,10 @@ interface Session {
   blink: ReturnType<typeof setTimeout> | null;
   watchdog: ReturnType<typeof setInterval> | null;
   retryAfter: number;
-  targetZoom: number;
-  failedZoom: number | null;
+  targetZoom: Zoom;
+  failedZoom: Zoom | null;
   force: boolean;
+  needsRestore: boolean;
 }
 
 interface Dependencies {
@@ -28,9 +30,10 @@ interface Dependencies {
   renderer: MapRenderer;
   sourceFor: (mode: Mode) => LocationSource;
   onChange: (state: AppState) => void;
-  onFrame: (frame: Frame, mode: Mode, zoom: number) => void;
+  onFrame: (frame: Frame, mode: Mode, zoom: Zoom) => void;
   onMarker?: (frame: Frame, visible: boolean) => void;
-  saveZoom?: (zoom: number) => Promise<void>;
+  saveZoom?: (zoom: Zoom) => Promise<void>;
+  saveOrientation?: (orientation: Orientation) => Promise<void>;
   onExitRequest?: () => Promise<void>;
   now?: () => number;
 }
@@ -39,20 +42,26 @@ export class MapPopController {
   readonly state: AppState = {
     mode: 'real', connection: 'connecting', phase: 'idle', running: false,
     fix: null, lastReceivedAt: null, lastSentAt: null, sendResult: '未送信', stale: false, issue: null, notices: [],
-    zoom: CONFIG.zoom, zoomMenu: null, applyingZoom: false, markerVisible: true, visible: false,
+    zoom: CONFIG.zoom, zoomMenu: null, applyingZoom: false, markerVisible: true, visible: false, view: 'blank', introVisible: false,
+    orientation: 'north', bearing: null, renderedBearing: 0, overlay: false, creditsPage: 0,
   };
   private session: Session | null = null;
   private cleanup: Promise<void> = Promise.resolve();
   private generation = 0;
   private firstScrollAt: number | null = null;
   private menuTimer: ReturnType<typeof setTimeout> | null = null;
+  private introTimer: ReturnType<typeof setTimeout> | null = null;
+  private introStartedAt: number | null = null;
+  private directionAnchor: Fix | null = null;
+  private pendingAction: MenuAction | null = null;
+  private beforeCredits: 'map' | 'intro' | 'blank' = 'blank';
   private readonly now: () => number;
 
   constructor(private readonly deps: Dependencies) { this.now = deps.now ?? Date.now; }
 
   private emit(): void {
     this.deps.onChange({ ...this.state, notices: [...this.state.notices] });
-    if (!this.state.visible) return;
+    if (!this.state.visible || this.state.overlay || this.state.view === 'credits') return;
     const issue = this.state.issue;
     const message = issue ? {
       permission: '位置情報の許可が必要', location: '測位失敗 · 再表示で再試行',
@@ -64,7 +73,7 @@ export class MapPopController {
       : { idle: '準備完了', locating: '測位待ち', rendering: '地図を更新中',
         tracking: this.state.mode === 'test-image' ? '固定画像' : '現在地を表示中', stopped: '停止', error: 'エラー' }[this.state.phase];
     const prefix = this.state.mode.startsWith('mock') ? 'モック · ' : '';
-    void this.deps.display.status(`${prefix}${zoomLabel(this.state.zoom)} · ${message}`)
+    void this.deps.display.status(`${prefix}${zoomLabel(this.state.zoom)} · ${message}${this.state.orientation === 'travel' && this.state.bearing === null ? ' · 方向待ち' : ''}`)
       .catch(error => console.warn('[MapPop] Status update:', error));
   }
 
@@ -74,16 +83,111 @@ export class MapPopController {
     if (!this.state.notices.includes(message)) { this.state.notices.push(message); this.emit(); }
   }
 
-  restoreZoom(zoom: number | null): void {
+  restoreZoom(zoom: Zoom | null): void {
     if (!this.session && zoom !== null && ZOOM_LEVELS.includes(zoom)) this.state.zoom = zoom;
   }
 
+  restoreOrientation(orientation: Orientation): void { this.state.orientation = orientation; }
+
   prepare(mode: Mode): void {
     this.state.mode = mode;
+    this.beginIntro();
     this.emit();
   }
 
+  private cancelIntro(): void {
+    if (this.introTimer) clearTimeout(this.introTimer);
+    this.introTimer = null;
+    this.introStartedAt = null;
+    this.state.introVisible = false;
+  }
+
+  private beginIntro(): void {
+    this.cancelIntro();
+    this.introStartedAt = this.now();
+    const tick = () => {
+      if (this.introStartedAt === null) return;
+      const elapsed = this.now() - this.introStartedAt;
+      const done = elapsed >= CONFIG.introDurationMs;
+      this.state.introVisible = !done && Math.floor(elapsed / CONFIG.markerIntervalMs) % 2 === 0;
+      if (this.state.view !== 'credits') this.state.view = done ? 'blank' : 'intro';
+      void this.deps.display.setIntro(this.state.introVisible && this.state.view !== 'credits' && !this.state.overlay)
+        .catch(error => this.fail(error));
+      this.emit();
+      if (done) { this.introTimer = null; this.introStartedAt = null; }
+      else this.introTimer = setTimeout(tick, Math.min(CONFIG.markerIntervalMs - elapsed % CONFIG.markerIntervalMs, CONFIG.introDurationMs - elapsed));
+    };
+    tick();
+  }
+
+  async overlay(open: boolean): Promise<void> {
+    this.state.overlay = open;
+    this.firstScrollAt = null;
+    if (open) {
+      this.closeMenu();
+      if (this.session) {
+        this.cancelBlink(this.session);
+        this.session.renderAbort?.abort();
+        this.session.pending = this.state.fix;
+      }
+      this.emit();
+      return;
+    }
+    const action = this.pendingAction;
+    this.pendingAction = null;
+    if (action) await this.nativeMenu(action);
+    else await this.restoreScreen();
+    this.emit();
+  }
+
+  async nativeMenu(action: MenuAction): Promise<void> {
+    if (this.state.overlay) { this.pendingAction = action; return; }
+    if (action === 'orientation') {
+      this.state.orientation = this.state.orientation === 'north' ? 'travel' : 'north';
+      await this.deps.display.setOrientation(this.state.orientation);
+      void this.deps.saveOrientation?.(this.state.orientation).catch(() => this.notice('Up方向を保存できません。'));
+      if (this.session?.frame) this.session.needsRestore = true;
+      if (this.session && this.state.fix) this.requestRender(this.session, this.state.zoom);
+      await this.restoreScreen();
+    } else {
+      if (this.state.view !== 'credits') this.beforeCredits = this.state.visible ? 'map' : this.introStartedAt === null ? 'blank' : 'intro';
+      this.closeMenu();
+      this.state.view = 'credits';
+      this.state.creditsPage = 0;
+      await this.deps.display.setCredits(0);
+      this.emit();
+    }
+  }
+
+  private async restoreScreen(redraw = false): Promise<void> {
+    if (this.state.view === 'credits') return;
+    if (!this.state.visible) {
+      await this.deps.display.setIntro(this.state.introVisible);
+      return;
+    }
+    const session = this.session;
+    if (!session) return;
+    await this.deps.display.setZoomMenu(this.state.zoomMenu);
+    if (redraw && session.frame) session.needsRestore = true;
+    void this.pump(session);
+    this.scheduleBlink(session);
+  }
+
+  private async closeCredits(): Promise<void> {
+    this.state.view = this.beforeCredits === 'map' ? 'map' : this.introStartedAt === null ? 'blank' : 'intro';
+    await this.deps.display.setCredits(null);
+    await this.restoreScreen(true);
+    this.emit();
+  }
+
+  dispose(): void {
+    this.cancelIntro();
+    this.pendingAction = null;
+    void this.stop();
+  }
+
   private active(session: Session): boolean { return this.session === session && !session.abort.signal.aborted; }
+  private suspended(): boolean { return this.state.overlay || this.state.view === 'credits'; }
 
   private terminate(): void {
     this.closeMenu();
@@ -106,6 +210,11 @@ export class MapPopController {
   async start(mode: Mode): Promise<void> {
     const generation = ++this.generation;
     this.terminate();
+    this.cancelIntro();
+    this.directionAnchor = null;
+    this.state.bearing = null;
+    this.state.renderedBearing = 0;
+    this.state.view = 'map';
     this.state.running = false;
     this.state.visible = true;
     this.emit();
@@ -114,7 +223,7 @@ export class MapPopController {
     if (generation !== this.generation) return;
     const session: Session = { mode, abort: new AbortController(), renderAbort: null, source: null, busy: false,
       pending: null, displayed: null, frame: null, renderedAt: 0, timer: null, blink: null, watchdog: null,
-      retryAfter: 0, targetZoom: this.state.zoom, failedZoom: null, force: false };
+      retryAfter: 0, targetZoom: this.state.zoom, failedZoom: null, force: false, needsRestore: false };
     this.session = session;
     Object.assign(this.state, { mode, phase: mode === 'test-image' ? 'rendering' : 'locating',
       running: true, fix: null, lastReceivedAt: null, stale: false, issue: null, applyingZoom: false, markerVisible: true });
@@ -123,8 +232,11 @@ export class MapPopController {
       try {
         const frame = await this.deps.renderer.testImage();
         if (!this.active(session)) return;
+        session.frame = frame;
+        session.needsRestore = true;
+        if (this.suspended()) return;
         await this.send(session, frame, session.abort.signal);
-        if (this.active(session)) { session.frame = frame; this.state.phase = 'tracking'; this.emit(); }
+        if (this.active(session)) { session.needsRestore = false; this.state.phase = 'tracking'; this.emit(); }
       } catch (error) { if (this.active(session)) this.fail(error); }
       return;
     }
@@ -149,6 +261,11 @@ export class MapPopController {
     if (!this.active(session)) return;
     if (!validFix(fix)) { this.fail(new AppError('location', '無効な緯度・経度を受信しました。')); return; }
     if (fix.timestamp !== undefined && this.state.fix?.timestamp !== undefined && fix.timestamp < this.state.fix.timestamp) return;
+    if (!this.directionAnchor) this.directionAnchor = fix;
+    else if (reliableMovement(this.directionAnchor, fix)) {
+      this.state.bearing = bearingDegrees(this.directionAnchor, fix);
+      this.directionAnchor = fix;
+    }
     this.state.fix = fix;
     this.state.lastReceivedAt = this.now();
     this.state.stale = false;
@@ -163,7 +280,24 @@ export class MapPopController {
   }
 
   private async pump(session: Session): Promise<void> {
-    if (!this.active(session) || session.busy || !session.pending || session.failedZoom !== null) return;
+    if (this.state.overlay || this.state.view === 'credits' || !this.active(session) || session.busy) return;
+    if (session.needsRestore && session.frame) {
+      session.needsRestore = false;
+      session.busy = true;
+      try {
+        await this.deps.display.send(session.frame, session.abort.signal, this.state.markerVisible);
+        if (this.active(session)) {
+          this.deps.onFrame(session.frame, session.mode, this.state.zoom);
+          if (session.mode === 'test-image') { this.state.phase = 'tracking'; this.emit(); }
+        }
+      } catch (error) { if (this.active(session)) this.fail(error); }
+      finally {
+        session.busy = false;
+        if (this.active(session)) { void this.pump(session); this.scheduleBlink(session); }
+      }
+      return;
+    }
+    if (!session.pending || session.failedZoom !== null) return;
     if (!session.force && session.displayed && distanceMeters(session.displayed, session.pending) < CONFIG.movementMeters) {
       session.pending = null;
       return;
@@ -177,6 +311,7 @@ export class MapPopController {
     const fix = session.pending;
     if (!session.force && !shouldUpdate(fix, session.displayed, now - session.renderedAt, CONFIG.movementMeters, CONFIG.updateIntervalMs)) return;
     const zoom = session.targetZoom;
+    const bearing = this.state.orientation === 'travel' ? this.state.bearing ?? 0 : 0;
     session.pending = null;
     session.force = false;
     session.busy = true;
@@ -188,7 +323,7 @@ export class MapPopController {
     if (!session.frame) this.state.phase = 'rendering';
     this.emit();
     try {
-      const frame = await this.deps.renderer.map(fix, zoom, renderAbort.signal);
+      const frame = await this.deps.renderer.map(fix, resolveZoom(zoom, fix), renderAbort.signal, bearing);
       if (!this.active(session) || renderAbort.signal.aborted) return;
       await this.send(session, frame, renderAbort.signal);
       if (!this.active(session) || renderAbort.signal.aborted) return;
@@ -198,6 +333,7 @@ export class MapPopController {
       session.retryAfter = 0;
       const changedZoom = this.state.zoom !== zoom;
       this.state.zoom = zoom;
+      this.state.renderedBearing = bearing;
       this.state.applyingZoom = false;
       this.state.phase = 'tracking';
       this.state.issue = null;
@@ -234,7 +370,7 @@ export class MapPopController {
   }
 
   private scheduleBlink(session: Session): void {
-    if (!this.active(session) || session.mode === 'test-image' || !session.frame || session.busy
+    if (this.state.overlay || this.state.view === 'credits' || !this.active(session) || session.mode === 'test-image' || !session.frame || session.busy
       || session.blink || this.state.issue || this.state.stale) return;
     session.blink = setTimeout(() => {
       session.blink = null;
@@ -243,7 +379,7 @@ export class MapPopController {
   }
 
   private async blink(session: Session): Promise<void> {
-    if (!this.active(session) || !session.frame || session.busy || this.state.issue || this.state.stale) return;
+    if (this.state.overlay || this.state.view === 'credits' || !this.active(session) || !session.frame || session.busy || this.state.issue || this.state.stale) return;
     session.busy = true;
     const visible = !this.state.markerVisible;
     try {
@@ -271,15 +407,20 @@ export class MapPopController {
 
   reportError(error: unknown): void { this.fail(error); }
 
-  async stop(): Promise<void> {
+  async stop(showIntro = false): Promise<void> {
     const generation = ++this.generation;
     this.terminate();
-    Object.assign(this.state, { running: false, phase: 'stopped', stale: false, applyingZoom: false, visible: false });
+    this.cancelIntro();
+    this.directionAnchor = null;
+    Object.assign(this.state, { running: false, phase: 'stopped', stale: false, applyingZoom: false, visible: false, bearing: null, renderedBearing: 0, view: 'blank' });
     this.emit();
     // Clear immediately; GPS cleanup may still be waiting on the native host.
-    await Promise.all([this.cleanup, this.deps.display.setVisible(false).catch(error => {
+    const hiding = this.deps.display.setVisible(false).then(() => {
+      if (generation === this.generation && showIntro) this.beginIntro();
+    }).catch(error => {
       if (generation === this.generation) this.fail(error);
-    })]);
+    });
+    await Promise.all([this.cleanup, hiding]);
   }
 
   async retry(): Promise<void> {
@@ -292,7 +433,7 @@ export class MapPopController {
     this.requestRender(session, session.failedZoom ?? this.state.zoom);
   }
 
-  private requestRender(session: Session, zoom: number): void {
+  private requestRender(session: Session, zoom: Zoom): void {
     session.targetZoom = zoom;
     session.failedZoom = null;
     session.force = true;
@@ -307,6 +448,16 @@ export class MapPopController {
   }
 
   async gesture(gesture: Gesture): Promise<void> {
+    if (this.state.overlay) return;
+    if (this.state.view === 'credits') {
+      if (gesture === 'tap' || gesture === 'double-tap') await this.closeCredits();
+      else {
+        this.state.creditsPage = Math.max(0, Math.min(CREDIT_PAGES.length - 1, this.state.creditsPage + (gesture === 'up' ? -1 : 1)));
+        await this.deps.display.setCredits(this.state.creditsPage);
+        this.emit();
+      }
+      return;
+    }
     if (gesture === 'double-tap') {
       if (this.state.zoomMenu !== null) { this.closeMenu(); this.emit(); }
       else { this.firstScrollAt = null; await this.deps.onExitRequest?.(); }
@@ -319,7 +470,7 @@ export class MapPopController {
         this.closeMenu();
         if (zoom !== this.state.zoom && this.session && this.state.fix) this.requestRender(this.session, zoom);
         else this.emit();
-      } else if (this.state.visible) await this.stop();
+      } else if (this.state.visible) await this.stop(true);
       else await this.start(this.state.mode);
       return;
     }
@@ -340,6 +491,7 @@ export class MapPopController {
   }
 
   private showMenu(): void {
+    this.state.view = 'scale';
     if (this.menuTimer) clearTimeout(this.menuTimer);
     this.menuTimer = setTimeout(() => { this.closeMenu(); this.emit(); }, CONFIG.zoomMenuTimeoutMs);
     void this.deps.display.setZoomMenu(this.state.zoomMenu).catch(error => this.fail(error));
@@ -347,6 +499,7 @@ export class MapPopController {
   }
 
   private closeMenu(): void {
+    if (this.state.view === 'scale') this.state.view = 'map';
     if (this.menuTimer) clearTimeout(this.menuTimer);
     this.menuTimer = null;
     this.firstScrollAt = null;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { distanceMeters, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
-import { MOCK_ORIGIN } from '../src/config';
+import { bearingDegrees, distanceMeters, reliableMovement, resolveZoom, rotatedExtent, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
+import { MOCK_ORIGIN, WIDEST_DIAMETER_METERS, ZOOM_LEVELS, zoomChoices } from '../src/config';
 
 describe('map projection and update thresholds', () => {
   it('projects the equator to the world center', () => {
@@ -38,5 +38,59 @@ describe('map projection and update thresholds', () => {
     expect(validFix({ latitude: NaN, longitude: 0 })).toBe(false);
     expect(validFix({ latitude: 91, longitude: 0 })).toBe(false);
     expect(validFix({ latitude: 0, longitude: 181 })).toBe(false);
+  });
+});
+
+describe('travel bearing and widest extent', () => {
+  it('computes cardinal bearings and wraps across the date line', () => {
+    const origin = { latitude: 0, longitude: 0 };
+    expect(bearingDegrees(origin, { latitude: 1, longitude: 0 })).toBeCloseTo(0);
+    expect(bearingDegrees(origin, { latitude: 0, longitude: 1 })).toBeCloseTo(90);
+    expect(bearingDegrees(origin, { latitude: -1, longitude: 0 })).toBeCloseTo(180);
+    expect(bearingDegrees(origin, { latitude: 0, longitude: -1 })).toBeCloseTo(270);
+    expect(bearingDegrees({ latitude: 0, longitude: 179.999 }, { latitude: 0, longitude: -179.999 })).toBeCloseTo(90);
+  });
+
+  it('requires both the minimum movement and the sum of position uncertainties', () => {
+    const origin = { ...MOCK_ORIGIN, accuracy: 5 };
+    const moved = (meters: number, accuracy?: number) => ({ ...origin, latitude: origin.latitude + meters / 111195, accuracy });
+    expect(reliableMovement(origin, moved(9, 1))).toBe(false);
+    expect(reliableMovement(origin, moved(11, 5))).toBe(true);
+    expect(reliableMovement(origin, moved(20, 30))).toBe(false);
+    expect(reliableMovement({ ...origin, accuracy: undefined }, moved(19))).toBe(false);
+    expect(reliableMovement({ ...origin, accuracy: NaN }, moved(21, -1))).toBe(true);
+  });
+
+  it('fits the 100 km circle including margin at Japanese latitudes using the closest integer zoom', () => {
+    for (const latitude of [26, 35.68, 43, 45.5]) {
+      const zoom = resolveZoom('widest', { latitude, longitude: 140 });
+      const metersAtZero = 2 * Math.PI * 6378137 * Math.cos((latitude + 50000 / 111195) * Math.PI / 180) / 256;
+      const pixels = WIDEST_DIAMETER_METERS / (metersAtZero / 2 ** zoom);
+      expect(pixels * 1.1).toBeLessThanOrEqual(144);
+      expect(pixels * 2 * 1.1).toBeGreaterThan(144);
+    }
+    expect(resolveZoom(19, MOCK_ORIGIN)).toBe(19);
+    expect(resolveZoom('widest', MOCK_ORIGIN)).toBe(7);
+  });
+
+  it('covers all rotated corners while preserving tile wrapping', () => {
+    for (const bearing of [0, 45, 90, 135, 270, 359]) {
+      const extent = rotatedExtent(288, 144, bearing);
+      const radians = bearing * Math.PI / 180;
+      for (const x of [-144, 144]) for (const y of [-72, 72]) {
+        expect(Math.abs(x * Math.cos(radians) - y * Math.sin(radians))).toBeLessThanOrEqual(extent.width / 2 + 1e-8);
+        expect(Math.abs(x * Math.sin(radians) + y * Math.cos(radians))).toBeLessThanOrEqual(extent.height / 2 + 1e-8);
+      }
+      const tiles = visibleTiles({ latitude: 35, longitude: 180 }, 17, extent.width, extent.height);
+      expect(tiles.every(tile => tile.x >= 0 && tile.x < 2 ** 17)).toBe(true);
+    }
+  });
+
+  it('has only six scale options and shows a five-row window containing the selected option', () => {
+    expect(ZOOM_LEVELS).toEqual([19, 18, 17, 16, 15, 'widest']);
+    expect(zoomChoices('widest').split('\n')).toHaveLength(5);
+    expect(zoomChoices('widest')).toContain('> Widest');
+    expect(zoomChoices(19)).toContain('> 4x');
+    expect(zoomChoices(17)).not.toMatch(/Area|Region/);
   });
 });

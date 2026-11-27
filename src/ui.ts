@@ -1,4 +1,5 @@
-import { CONFIG, TILE_PROVIDER, ZOOM_LEVELS, zoomLabel } from './config';
+import { CONFIG, TILE_PROVIDER, orientationLabel, zoomChoices, zoomLabel } from './config';
+import { CREDIT_PAGES, SDK_LICENSE } from './credits';
 import type { AppState, Frame, Mode } from './types';
 
 const MODE_LABEL: Record<Mode, string> = {
@@ -13,7 +14,7 @@ export class CompanionUI {
     this.root = root;
     root.innerHTML = `
       <header class="header wrap">
-        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 02</span></a>
+        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 03</span></a>
         <span class="connection" id="connection" role="status">接続を確認中</span>
       </header>
       <main class="wrap">
@@ -26,11 +27,11 @@ export class CompanionUI {
             <div class="card-top"><span class="eyebrow">GLASSES VIEW</span><span class="live-label" id="frame-mode">表示待ち</span></div>
             <div class="lens"><span class="lens-corner top-left"></span><span class="lens-corner top-right"></span>
               <pre id="zoom-preview" class="zoom-preview" aria-label="倍率の候補" hidden></pre>
-              <div class="lens-heading"><span>MapPop</span><span>N ↑</span></div>
+              <div class="lens-heading"><span>MapPop</span><span id="orientation-label">N↑</span></div>
               <div id="map-preview" class="map-preview" role="img" aria-label="288×144pxの地図プレビュー"><span class="empty">画像の準備中</span></div>
               <span class="lens-corner bottom-left"></span><span class="lens-corner bottom-right"></span>
             </div>
-            <div class="preview-bottom"><span>288 × 144 px <span class="muted">/ 北が上 / </span><span id="zoom-label">1x</span></span><span class="mock-tag" id="mock-tag" hidden>モック</span></div>
+            <div class="preview-bottom"><span>288 × 144 px <span class="muted">/ <span id="orientation-detail">北が上</span> / </span><span id="zoom-label">1x</span></span><span class="mock-tag" id="mock-tag" hidden>モック</span></div>
             <p class="attribution" id="attribution" hidden><a href="${TILE_PROVIDER.copyrightUrl}" target="_blank" rel="noopener noreferrer">${TILE_PROVIDER.attribution}</a></p>
             <p class="preview-note">プレビューと実際の見え方は異なります。視認性はG2で確認してください。</p>
           </section>
@@ -43,7 +44,7 @@ export class CompanionUI {
             <div class="status-box" aria-live="polite"><span class="status-dot" id="status-dot"></span><div><strong id="phase">準備中</strong><p id="status-detail">Even Appとの接続を確認しています。</p></div></div>
             <div id="error" class="error-box" role="alert" hidden></div>
             <div class="utility-actions"><button id="retry" class="text-button">再試行</button><button id="reconnect" class="text-button">G2接続を再確認</button></div>
-            <details class="gesture-controls"><summary>G2操作の確認</summary><p>1.5秒以内に上下どちらかを2回押すと倍率一覧が開きます。</p><div><button id="gesture-up">上へ</button><button id="gesture-down">下へ</button><button id="gesture-tap">タップ</button><button id="gesture-double-tap">ダブルタップ</button></div></details>
+            <details class="gesture-controls"><summary>G2操作の確認</summary><p>1.5秒以内に上下どちらかを2回押すと倍率一覧が開きます。</p><div><button id="gesture-up">上へ</button><button id="gesture-down">下へ</button><button id="gesture-tap">タップ</button><button id="gesture-double-tap">ダブルタップ</button><button id="orientation-toggle">Up方向を切替</button><button id="credits-open">Credits & Licenses</button></div></details>
           </section>
         </div>
         <section class="telemetry" aria-label="測位と画像送信の確認">
@@ -53,8 +54,10 @@ export class CompanionUI {
           <p id="stale-note" class="stale-note" hidden></p>
           <div id="notices" class="notices" aria-live="polite"></div>
         </section>
+        <details class="licenses"><summary>Credits & Licenses</summary><p>Map data: © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap copyright / ODbL</a></p><p>Even Hub SDK 0.0.16 · MIT License</p><pre id="sdk-license"></pre></details>
         <footer><span>MapPop <span class="muted">/ Even G2 + iPhone</span></span><span>立ち止まって、表示を確認。</span></footer>
       </main>`;
+    this.element('sdk-license').textContent = SDK_LICENSE;
     this.element<HTMLSelectElement>('mode').addEventListener('change', () => {
       this.element('mode-help').textContent = {
         'test-image': '位置情報や地図通信を使わず、道路とマーカーを表示します。',
@@ -101,16 +104,29 @@ export class CompanionUI {
     this.element('send-result').textContent = state.sendResult;
     this.element('zoom-label').textContent = zoomLabel(state.zoom);
     this.element('zoom-preview').hidden = state.zoomMenu === null;
-    this.element('zoom-preview').textContent = ZOOM_LEVELS.map(zoom => `${zoom === state.zoomMenu ? '>' : ' '} ${zoomLabel(zoom)}`).join('\n');
+    this.element('zoom-preview').textContent = zoomChoices(state.zoomMenu ?? state.zoom);
+    this.element('orientation-label').textContent = orientationLabel(state.orientation);
+    this.element('orientation-detail').textContent = state.orientation === 'north' ? '北が上' : state.bearing === null ? '進行方向・方向待ち' : '進行方向が上';
+    this.element('map-preview').dataset.view = state.view;
+    this.element('map-preview').dataset.bearing = String(state.renderedBearing);
     this.element('map-preview').dataset.zoom = String(state.zoom);
     this.element('map-preview').dataset.markerVisible = String(state.markerVisible);
     this.element('map-preview').dataset.visible = String(state.visible);
     this.element('map-preview').classList.toggle('display-hidden', !state.visible);
     if (!state.visible) {
-      this.element('map-preview').innerHTML = '<div class="idle-prompt"><small>MapPop</small><p>タップで地図を表示する</p></div>';
+      this.element('map-preview').innerHTML = state.introVisible ? '<div class="idle-prompt"><small>MapPop</small><p>タップで地図を表示する</p></div>' : '';
       this.element('attribution').hidden = true;
       this.element('zoom-preview').hidden = true;
       this.element('frame-mode').textContent = '非表示';
+    }
+    this.element('map-preview').closest('.lens')!.classList.toggle('idle-lens', !state.visible || state.view === 'credits');
+    if (state.view === 'credits') {
+      const text = document.createElement('pre');
+      text.className = 'credits-preview';
+      text.textContent = `Credits & Licenses\n\n${CREDIT_PAGES[state.creditsPage]}\n\n${state.creditsPage + 1}/${CREDIT_PAGES.length} · タップで戻る`;
+      this.element('map-preview').replaceChildren(text);
+      this.element('zoom-preview').hidden = true;
+      this.element('attribution').hidden = true;
     }
     this.element('stale-note').hidden = !state.stale;
     this.element('stale-note').textContent = state.lastReceivedAt === null ? ''

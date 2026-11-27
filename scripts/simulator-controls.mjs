@@ -58,7 +58,9 @@ const isIdle = png => {
   }
   return topPixels > 50 && brandPixels > 10;
 };
-check(isIdle(await screenshot()), 'Start a fresh simulator: startup must show only the brand and top hint');
+const isBlank = png => !png.data.some((value, index) => index % 4 === 3 && value > 0);
+await pause(6500);
+check(isBlank(await screenshot()), 'Startup instructions must disappear after six seconds');
 await save('startup-blank', await screenshot());
 await input('click');
 for (let attempt = 0; attempt < 50; attempt++) {
@@ -92,7 +94,7 @@ await save('menu', await screenshot());
 await input('double_click');
 check(leftPixels(await screenshot()) === 0, 'Double-tap did not cancel the menu');
 await input('up'); await input('down');
-for (let i = 0; i < 5; i++) await input('down');
+for (let i = 0; i < 2; i++) await input('down');
 await input('click'); await waitZoom(15);
 const wide = await screenshot();
 check(leftPixels(wide) === 0, 'Confirmation did not close the menu');
@@ -104,13 +106,36 @@ const close = await screenshot();
 check(mapDifference(wide, close) > 100, 'Confirmed zoom did not change the map');
 await save('2x', close);
 await input('up'); await input('down');
+for (let i = 0; i < 4; i++) await input('down');
+await input('click'); await waitZoom('widest');
+await save('widest', await screenshot());
+// Official simulator shows the app's two entries; firmware system slots are
+// checked separately on hardware and are deliberately not assumed here.
+await input('context_menu'); await pause(400); await save('native-menu-north', await screenshot());
+await input('click');
+await pause(500);
+await input('context_menu'); await pause(400); await save('native-menu-travel', await screenshot());
+await input('down'); await input('click');
+await pause(300); await save('credits', await screenshot());
+check(leftPixels(await screenshot()) > 50, 'Native credits action did not open its page');
+await input('down'); await save('sdk-license', await screenshot());
+await input('click'); await pause(300);
+check(leftPixels(await screenshot()) === 0, 'Tap did not return from credits to the map');
+
+await input('up'); await input('down');
 await pause(10100);
 check(leftPixels(await screenshot()) === 0, 'Menu did not close after ten seconds without input');
 await input('click');
 for (let attempt = 0; attempt < 30 && !isIdle(await screenshot()); attempt++) await pause(100);
 check(isIdle(await screenshot()), 'Tap did not restore the idle instructions');
-await pause(1500);
-check(isIdle(await screenshot()), 'Old map work repainted the idle screen');
+await save('intro-on', await screenshot());
+await pause(1050);
+check(isBlank(await screenshot()), 'Intro did not blink off after one second');
+await save('intro-off', await screenshot());
+await pause(1050);
+check(isIdle(await screenshot()), 'Intro did not blink on after two seconds');
+await pause(4200);
+check(isBlank(await screenshot()), 'Hidden screen was not blank after six seconds');
 await save('hidden', await screenshot());
 const framesAtHide = (await logs()).filter(entry => entry.message.includes('[MapPop] frame mode=')).length;
 await input('click');
@@ -118,9 +143,9 @@ for (let attempt = 0; attempt < 50; attempt++) {
   if ((await logs()).filter(entry => entry.message.includes('[MapPop] frame mode=')).length > framesAtHide) break;
   await pause(500);
 }
-check(!isIdle(await screenshot()), 'A third tap did not restore the map');
+check(!isBlank(await screenshot()) && !isIdle(await screenshot()), 'A third tap did not restore the map');
 await save('reshown', await screenshot());
 const entries = await logs();
 await writeFile('artifacts/simulator-controls-console.json', JSON.stringify(entries, null, 2));
 check(!entries.some(entry => entry.level === 'error' || /\[uncaught\]|\[unhandledrejection\]/.test(entry.message)), 'Simulator console has errors');
-console.log('PASS: small brand and tap hint, tap show/hide/show, marker blinking, two-scroll zoom selection, cancellation, 0.25x → 2x, timeout, no console errors.');
+console.log('PASS: six-second blinking intro, native orientation and credits menus, Widest, tap show/hide/show, marker blinking, two-scroll zoom selection, cancellation, 0.25x → 2x, timeout, no console errors.');

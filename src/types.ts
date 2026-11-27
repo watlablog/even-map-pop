@@ -3,6 +3,10 @@ export type Connection = 'connecting' | 'connected' | 'preview' | 'error';
 export type Phase = 'idle' | 'locating' | 'rendering' | 'tracking' | 'stopped' | 'error';
 export type IssueKind = 'permission' | 'location' | 'map' | 'image' | 'connection';
 export type Gesture = 'up' | 'down' | 'tap' | 'double-tap';
+export type Zoom = number | 'widest';
+export type Orientation = 'north' | 'travel';
+export type MenuAction = 'orientation' | 'credits';
+export type View = 'intro' | 'blank' | 'map' | 'scale' | 'credits';
 
 export interface Fix {
   latitude: number;
@@ -35,11 +39,18 @@ export interface AppState {
   stale: boolean;
   issue: { kind: IssueKind; message: string } | null;
   notices: string[];
-  zoom: number;
-  zoomMenu: number | null;
+  zoom: Zoom;
+  zoomMenu: Zoom | null;
   applyingZoom: boolean;
   markerVisible: boolean;
   visible: boolean;
+  view: View;
+  introVisible: boolean;
+  orientation: Orientation;
+  bearing: number | null;
+  renderedBearing: number;
+  overlay: boolean;
+  creditsPage: number;
 }
 
 export interface LocationSource {
@@ -51,13 +62,16 @@ export interface Display {
   setVisible(visible: boolean): Promise<void>;
   send(frame: Frame, signal: AbortSignal, markerVisible?: boolean): Promise<'success' | 'preview'>;
   sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'>;
-  setZoomMenu(zoom: number | null): Promise<void>;
+  setZoomMenu(zoom: Zoom | null): Promise<void>;
+  setIntro(visible: boolean): Promise<void>;
+  setOrientation(orientation: Orientation): Promise<void>;
+  setCredits(page: number | null): Promise<void>;
   status(text: string): Promise<void>;
 }
 
 export interface MapRenderer {
   testImage(): Promise<Frame>;
-  map(fix: Fix, zoom: number, signal: AbortSignal): Promise<Frame>;
+  map(fix: Fix, zoom: number, signal: AbortSignal, bearing?: number): Promise<Frame>;
 }
 
 export class AppError extends Error {

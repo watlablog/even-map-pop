@@ -1,5 +1,5 @@
 import { CONFIG } from './config';
-import { visibleTiles } from './geo';
+import { rotatedExtent, visibleTiles } from './geo';
 import { abortError } from './async';
 import { AppError } from './types';
 import type { Fix, Frame, MapRenderer, MarkerImage } from './types';
@@ -110,10 +110,15 @@ export class CanvasMapRenderer implements MapRenderer {
     return frame(element, 'test');
   }
 
-  async map(fix: Fix, zoom: number, signal: AbortSignal): Promise<Frame> {
+  async map(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0): Promise<Frame> {
     const { element, context: ctx } = canvas();
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
-    const tiles = visibleTiles(fix, zoom, CONFIG.width, CONFIG.height);
+    const extent = rotatedExtent(CONFIG.width, CONFIG.height, bearing);
+    const tiles = visibleTiles(fix, zoom, extent.width, extent.height);
+    ctx.save();
+    ctx.translate(CONFIG.width / 2, CONFIG.height / 2);
+    ctx.rotate(-bearing * Math.PI / 180);
+    ctx.translate(-extent.width / 2, -extent.height / 2);
     const localAbort = new AbortController();
     const abort = () => localAbort.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -124,6 +129,7 @@ export class CanvasMapRenderer implements MapRenderer {
         if (localAbort.signal.aborted) throw abortError();
         ctx.drawImage(image, tile.left, tile.top, 256, 256);
       }));
+      ctx.restore();
       if (signal.aborted) throw abortError();
       const pixels = ctx.getImageData(0, 0, CONFIG.width, CONFIG.height);
       for (let i = 0; i < pixels.data.length; i += 4) {
@@ -133,8 +139,12 @@ export class CanvasMapRenderer implements MapRenderer {
       }
       ctx.putImageData(pixels, 0, 0);
       marker(ctx, false);
-      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 28, 20);
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('N ↑', 5, 14);
+      // Compass is fixed to the screen while its arrow indicates actual north.
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 36, 34);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('N', 2, 14);
+      ctx.save(); ctx.translate(23, 19); ctx.rotate(-bearing * Math.PI / 180);
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath();
+      ctx.moveTo(0, 10); ctx.lineTo(0, -10); ctx.moveTo(-4, -5); ctx.lineTo(0, -10); ctx.lineTo(4, -5); ctx.stroke(); ctx.restore();
       return await frame(element, 'map');
     } catch (error) {
       localAbort.abort();

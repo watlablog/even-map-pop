@@ -89,7 +89,7 @@ try {
   await page.click('#gesture-tap');
   await expect(page.locator('#zoom-label')).toHaveText('2x');
   await expect(page.locator('#zoom-preview')).toBeHidden();
-  expect(await page.evaluate(() => localStorage.getItem('mappop.zoom'))).toBe('18');
+  expect(await page.evaluate(() => localStorage.getItem('mappop.zoom'))).toBe('zoom:18');
   await page.reload();
   await expect(page.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
   await expect(page.locator('#zoom-label')).toHaveText('2x');
@@ -134,16 +134,32 @@ try {
     status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
   }));
   await hostedContext.addInitScript(() => {
-    const stats = { starts: 0, gets: 0, stops: 0, images: [], layouts: [], location: null, event: null };
+    const stats = { starts: 0, gets: 0, stops: 0, images: [], layouts: [], texts: [], location: null, event: null };
     window.__native = stats;
+    const acceptLayout = layout => {
+      // Model firmware constraints the official simulator does not reject.
+      for (const image of layout.imageObject ?? []) {
+        if (image.width < 20 || image.width > 288 || image.height < 20 || image.height > 144) {
+          throw new Error(`Firmware rejects image dimensions: ${image.width}x${image.height}`);
+        }
+      }
+      stats.layouts.push(layout);
+    };
     const bridge = {
       _ready: true,
-      createStartUpPageContainer: async layout => { stats.layouts.push(layout); return 0; },
-      rebuildPageContainer: async layout => { stats.layouts.push(layout); return true; },
+      createStartUpPageContainer: async layout => { acceptLayout(layout); return 0; },
+      rebuildPageContainer: async layout => { acceptLayout(layout); return true; },
       getLocalStorage: async () => null,
       setLocalStorage: async () => true,
-      textContainerUpgrade: async () => true,
-      updateImageRawData: async image => { stats.images.push(image.containerID); return 'success'; },
+      textContainerUpgrade: async text => { stats.texts.push(text); return true; },
+      updateImageRawData: async image => {
+        const target = stats.layouts.at(-1).imageObject.find(container => container.containerID === image.containerID);
+        if (!target) throw new Error('Image sent to a missing container');
+        const data = new Uint8Array(image.imageData);
+        const png = new DataView(data.buffer, data.byteOffset, data.byteLength);
+        if (png.getUint32(16) !== target.width || png.getUint32(20) !== target.height) throw new Error('PNG and container size mismatch');
+        stats.images.push(image.containerID); return 'success';
+      },
       onEvenHubEvent: callback => { stats.event = callback; return () => { stats.event = null; }; },
       onAppLocationChanged: callback => { stats.location = callback; return () => { stats.location = null; }; },
       startAppLocationUpdates: async () => { stats.starts++; return true; },
@@ -176,12 +192,62 @@ try {
   expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(1);
   await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#zoom-label')).toHaveText('2x');
+  await hosted.evaluate(() => {
+    const stats = window.__native;
+    stats.event({ sysEvent: { eventType: 4 } });
+    stats.location({ latitude: 35.681236, longitude: 139.768125, accuracy: 5 });
+    stats.event({ menuItemClickEvent: { itemID: 1 } });
+    stats.event({ sysEvent: { eventType: 5 } });
+  });
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /89\.99/);
+  await expect(hosted.locator('#orientation-label')).toHaveText('進行方向↑');
+  expect(await hosted.evaluate(() => window.__native.layouts.at(-1).menuObject.menuItems[0].itemName)).toBe('Up方向：進行方向↑');
+  expect(await hosted.evaluate(() => window.__native.starts)).toBe(1);
+  // Compare the same center/scale in both modes and check the compass tips.
+  const travelPixels = await hosted.locator('#map-preview canvas').evaluate(canvas =>
+    Array.from(canvas.getContext('2d').getImageData(0, 0, 288, 144).data));
+  expect(travelPixels[(19 * 288 + 13) * 4]).toBeGreaterThan(200);
+  const toggleNativeDirection = () => hosted.evaluate(() => {
+    window.__native.event({ sysEvent: { eventType: 4 } });
+    window.__native.event({ menuItemClickEvent: { itemID: 1 } });
+    window.__native.event({ sysEvent: { eventType: 5 } });
+  });
+  await hosted.screenshot({ path: 'artifacts/browser-travel-up.png', fullPage: true });
+  await toggleNativeDirection();
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', '0');
+  const northPixels = await hosted.locator('#map-preview canvas').evaluate(canvas =>
+    Array.from(canvas.getContext('2d').getImageData(0, 0, 288, 144).data));
+  expect(northPixels[(9 * 288 + 23) * 4]).toBeGreaterThan(200);
+  let rotationChanges = 0;
+  for (let y = 35; y < 144; y++) for (let x = 36; x < 288; x++) {
+    const i = (y * 288 + x) * 4;
+    if (northPixels[i] !== travelPixels[i]) rotationChanges++;
+  }
+  expect(rotationChanges).toBeGreaterThan(100);
+  await toggleNativeDirection();
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /89\.99/);
+  const framesBeforeCredits = await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length);
+  await hosted.evaluate(() => {
+    window.__native.event({ sysEvent: { eventType: 4 } });
+    window.__native.event({ menuItemClickEvent: { itemID: 2 } });
+    window.__native.event({ sysEvent: { eventType: 5 } });
+  });
+  await expect(hosted.locator('.credits-preview')).toContainText('OpenStreetMap');
+  await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
+  await expect(hosted.locator('.credits-preview')).toContainText('Even Hub SDK');
+  await hosted.screenshot({ path: 'artifacts/browser-credits.png', fullPage: true });
+  expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(framesBeforeCredits);
+  expect(await hosted.evaluate(() => window.__native.stops)).toBe(0);
+  await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
+  await expect(hosted.locator('#map-preview canvas')).toBeVisible();
   await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#map-preview')).toHaveAttribute('data-visible', 'false');
   await expect.poll(() => hosted.evaluate(() => window.__native.layouts.at(-1).containerTotalNum)).toBe(3);
-  const hiddenImages = await hosted.evaluate(() => window.__native.images.length);
-  await hosted.waitForTimeout(1200);
-  expect(await hosted.evaluate(() => window.__native.images.length)).toBe(hiddenImages);
+  const hiddenImages = await hosted.evaluate(() => window.__native.images.filter(id => id !== 8).length);
+  await hosted.waitForTimeout(6500);
+  await expect(hosted.locator('.idle-prompt')).toHaveCount(0);
+  expect(await hosted.evaluate(() => window.__native.images.filter(id => id !== 8).length)).toBe(hiddenImages);
+  expect(await hosted.evaluate(() => window.__native.texts.filter(text => text.containerID === 9).at(-1).content)).toBe(' ');
   expect(await hosted.evaluate(() => window.__native.stops)).toBe(1);
   await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#map-preview canvas')).toBeVisible();
@@ -189,7 +255,7 @@ try {
   await hosted.close();
   await hostedContext.close();
   expect(errors).toEqual([]);
-  console.log('PASS: idle brand and tap hint, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, saved zoom, mock walk, stop, error retention, mobile layout.');
+  console.log('PASS: six-second blinking intro, native orientation and credits menu, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, saved zoom, mock walk, stop, error retention, mobile layout.');
   console.log('Screenshots: artifacts/browser-{desktop,mobile,map-error}.png');
 } finally {
   await browser?.close();

@@ -1,3 +1,5 @@
+import type { Orientation, Zoom } from './types';
+
 export interface TileProviderConfig {
   id: string;
   urlTemplate: string;
@@ -10,7 +12,7 @@ export interface TileProviderConfig {
 export const TILE_PROVIDER: TileProviderConfig = {
   id: 'osm-standard',
   urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-  attribution: '© OpenStreetMap contributors',
+  attribution: '© OpenStreetMap',
   copyrightUrl: 'https://www.openstreetmap.org/copyright',
   fallbackTtlMs: 7 * 24 * 60 * 60 * 1000,
 };
@@ -23,6 +25,7 @@ export const CONFIG = {
   updateIntervalMs: 5_000,
   markerSize: 24,
   markerIntervalMs: 1_000,
+  introDurationMs: 6_000,
   retryIntervalMs: 5_000,
   scrollWindowMs: 1_500,
   zoomMenuTimeoutMs: 10_000,
@@ -34,7 +37,15 @@ export const CONFIG = {
 } as const;
 
 // Highest magnification first, matching upward scrolling on the glasses.
-export const ZOOM_LEVELS: readonly number[] = [19, 18, 17, 16, 15];
-export function zoomLabel(zoom: number): string { return `${2 ** (zoom - CONFIG.zoom)}x`; }
+export const ZOOM_LEVELS: readonly Zoom[] = [19, 18, 17, 16, 15, 'widest'];
+export const WIDEST_DIAMETER_METERS = 100_000;
+export function zoomLabel(zoom: Zoom): string { return zoom === 'widest' ? 'Widest' : `${2 ** (zoom - CONFIG.zoom)}x`; }
+export function zoomChoices(zoom: Zoom): string {
+  const start = Math.max(0, Math.min(ZOOM_LEVELS.length - 5, ZOOM_LEVELS.indexOf(zoom) - 2));
+  return ZOOM_LEVELS.slice(start, start + 5).map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');
+}
+export function orientationLabel(orientation: Orientation): string {
+  return orientation === 'north' ? 'N↑' : '進行方向↑';
+}
 
 export const MOCK_ORIGIN = { latitude: 35.681236, longitude: 139.767125 };

@@ -22,8 +22,9 @@ async function resume(): Promise<void> {
 const display = new GlassesDisplay(
   value => controller?.connection(value),
   () => { void controller.stop(); },
-  () => { if (wasHidden || controller.state.stale) { wasHidden = false; void resume(); } },
   gesture => { void controller.gesture(gesture).catch(error => controller.reportError(error)); },
+  action => { void controller.nativeMenu(action).catch(error => controller.reportError(error)); },
+  open => { void controller.overlay(open).catch(error => controller.reportError(error)); },
 );
 const store = new PersistentTileStore(message => controller.notice(message));
 controller = new MapPopController({
@@ -37,17 +38,24 @@ controller = new MapPopController({
   },
   onMarker: (frame, visible) => ui.marker(frame, visible),
   saveZoom: zoom => display.saveZoom(zoom),
+  saveOrientation: orientation => display.saveOrientation(orientation),
   onExitRequest: () => display.requestExit(),
 });
 
 ui.element('start').addEventListener('click', () => { void controller.start(ui.mode); });
-ui.element('stop').addEventListener('click', () => { void controller.stop(); });
+ui.element('stop').addEventListener('click', () => { void controller.stop(true); });
 ui.element('retry').addEventListener('click', () => { void controller.retry(); });
 for (const gesture of ['up', 'down', 'tap', 'double-tap'] as const) {
   ui.element(`gesture-${gesture}`).addEventListener('click', () => {
     void controller.gesture(gesture).catch(error => controller.reportError(error));
   });
 }
+ui.element('orientation-toggle').addEventListener('click', () => {
+  void controller.nativeMenu('orientation').catch(error => controller.reportError(error));
+});
+ui.element('credits-open').addEventListener('click', () => {
+  void controller.nativeMenu('credits').catch(error => controller.reportError(error));
+});
 ui.element('reconnect').addEventListener('click', () => {
   void (async () => {
     await controller.stop();
@@ -63,7 +71,7 @@ const visibility = () => {
 document.addEventListener('visibilitychange', visibility);
 const pageshow = (event: PageTransitionEvent) => { if (event.persisted) void resume(); };
 window.addEventListener('pageshow', pageshow);
-const cleanup = () => { void controller.stop(); display.dispose(); };
+const cleanup = () => { controller.dispose(); display.dispose(); };
 const pagehide = (event: PageTransitionEvent) => { if (!event.persisted) cleanup(); };
 window.addEventListener('pagehide', pagehide);
 window.addEventListener('beforeunload', cleanup);
@@ -80,6 +88,8 @@ try {
   await display.connect();
   try { controller.restoreZoom(await display.restoreZoom()); }
   catch { controller.notice('保存済みの倍率を読み込めません。1xで開始します。'); }
+  try { controller.restoreOrientation(await display.restoreOrientation()); }
+  catch { controller.notice('保存済みのUp方向を読み込めません。'); }
   // Prepare the mode, but keep glasses blank and GPS off until the first tap.
   const requested = new URLSearchParams(location.search).get('mode');
   const initialMode: Mode = requested === 'mock-static' || requested === 'mock-walk' ? requested

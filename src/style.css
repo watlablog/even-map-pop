@@ -102,3 +102,8 @@ footer { display: flex; justify-content: space-between; gap: 15px; font-size: 10
   footer { flex-direction: column; gap: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) { button { transition: background .15s ease; } }
+
+.idle-lens .lens-heading { visibility: hidden; }
+.credits-preview { font: 11px/1.5 monospace; white-space: pre-wrap; color: #a5f0ac; text-align: left; }
+.licenses { margin-top: 24px; }
+.licenses pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

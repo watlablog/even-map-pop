@@ -2,7 +2,7 @@
   "package_id": "io.github.watlablog.mappop",
   "edition": "202601",
   "name": "MapPop",
-  "version": "0.2.2",
+  "version": "0.3.1",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [

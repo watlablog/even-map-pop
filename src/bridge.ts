@@ -1,16 +1,23 @@
 import {
   waitForEvenAppBridge, CreateStartUpPageContainer, RebuildPageContainer, ImageRawDataUpdate,
   TextContainerUpgrade, OsEventTypeList, StartUpPageCreateResult, ImageRawDataUpdateResult,
-  TextContainerProperty, ImageContainerProperty,
+  TextContainerProperty, ImageContainerProperty, MenuContainerProperty, MenuItemProperty,
 } from '@evenrealities/even_hub_sdk';
 import type { EvenAppBridge, EvenHubEvent } from '@evenrealities/even_hub_sdk';
-import { CONFIG, TILE_PROVIDER, ZOOM_LEVELS, zoomLabel } from './config';
+import { CONFIG, ZOOM_LEVELS, orientationLabel, zoomChoices } from './config';
 import { SerialQueue, withTimeout, abortError } from './async';
 import { AppError } from './types';
-import type { Connection, Display, Frame, Gesture, MarkerImage, Mode } from './types';
+import type { Connection, Display, Frame, Gesture, MarkerImage, MenuAction, Mode, Orientation, Zoom } from './types';
 import brandPng from './assets/mappop-label.png?inline';
+import blankPng from './assets/mappop-label-off.png?inline';
+import creditPng from './assets/osm-credit.png?inline';
+import { CREDIT_PAGES } from './credits';
+import { validateImageContainers } from './display-validation';
 
-const BRAND_BYTES = Uint8Array.from(atob(brandPng.split(',')[1]), value => value.charCodeAt(0));
+const bytes = (url: string) => Uint8Array.from(atob(url.split(',')[1]), value => value.charCodeAt(0));
+const BRAND_BYTES = bytes(brandPng);
+const BLANK_BYTES = bytes(blankPng);
+const CREDIT_BYTES = bytes(creditPng);
 
 declare global {
   interface Window {
@@ -48,12 +55,18 @@ export class GlassesDisplay implements Display {
   private disposed = false;
   private visible = false;
   private visibilityRevision = 0;
+  private introRevision = 0;
+  private orientation: Orientation = 'north';
+  private creditsPage: number | null = null;
+  private overlayOpen = false;
+  private creditSent = false;
 
   constructor(
     private readonly onConnection: (value: Connection) => void,
     private readonly onExit: () => void,
-    private readonly onResume: () => void,
     private readonly onGesture: (gesture: Gesture) => void = () => undefined,
+    private readonly onMenuAction: (action: MenuAction) => void = () => undefined,
+    private readonly onOverlay: (open: boolean) => void = () => undefined,
   ) {}
 
   get appBridge(): EvenAppBridge | null { return this.connection === 'connected' ? this.bridge : null; }
@@ -61,21 +74,38 @@ export class GlassesDisplay implements Display {
   private setConnection(value: Connection): void { this.connection = value; this.onConnection(value); }
 
   private layout(visible: boolean) {
+    const menuObject = new MenuContainerProperty({ menuItems: [
+      new MenuItemProperty({ itemID: 1, itemName: `Up方向：${orientationLabel(this.orientation)}` }),
+      new MenuItemProperty({ itemID: 2, itemName: 'Credits & Licenses' }),
+    ] });
+    const events = new TextContainerProperty({ containerID: 1, containerName: 'events', xPosition: 0, yPosition: 0, width: 576, height: 288,
+      content: ' ', isEventCapture: 1, zOrderIndex: 1, paddingLength: 0 });
+    if (this.creditsPage !== null) return {
+      menuObject, containerTotalNum: 4,
+      textObject: [events,
+        new TextContainerProperty({ containerID: 11, containerName: 'creditsTitle', xPosition: 16, yPosition: 8, width: 544, height: 32,
+          content: 'Credits & Licenses', isEventCapture: 0, zOrderIndex: 2, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 12, containerName: 'creditsBody', xPosition: 16, yPosition: 48, width: 544, height: 196,
+          content: CREDIT_PAGES[this.creditsPage], isEventCapture: 0, zOrderIndex: 3, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 13, containerName: 'creditsFooter', xPosition: 16, yPosition: 248, width: 544, height: 32,
+          content: `${this.creditsPage + 1}/${CREDIT_PAGES.length} · 上下でページ · タップで戻る`, isEventCapture: 0, zOrderIndex: 4, paddingLength: 0 }),
+      ], imageObject: [],
+    };
     const layout = {
+      menuObject,
       containerTotalNum: 7,
       textObject: [
-        new TextContainerProperty({ containerID: 1, containerName: 'events', xPosition: 0, yPosition: 0, width: 576, height: 288,
-          content: ' ', isEventCapture: 1, zOrderIndex: 1, paddingLength: 0 }),
+        events,
         new TextContainerProperty({ containerID: 3, containerName: 'title', xPosition: 16, yPosition: 8, width: 544, height: 32,
-          content: 'MapPop · N ↑', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0 }),
-        new TextContainerProperty({ containerID: 4, containerName: 'status', xPosition: 16, yPosition: 204, width: 544, height: 32,
+          content: `MapPop · ${orientationLabel(this.orientation)}`, isEventCapture: 0, zOrderIndex: 3, paddingLength: 0 }),
+        new TextContainerProperty({ containerID: 4, containerName: 'status', xPosition: 16, yPosition: 224, width: 544, height: 32,
           content: '測位待ち', isEventCapture: 0, zOrderIndex: 4, paddingLength: 0 }),
-        new TextContainerProperty({ containerID: 5, containerName: 'credit', xPosition: 16, yPosition: 248, width: 544, height: 32,
-          content: ' ', isEventCapture: 0, zOrderIndex: 5, paddingLength: 0 }),
         new TextContainerProperty({ containerID: 7, containerName: 'zoomChoices', xPosition: 8, yPosition: 44, width: 128, height: 156,
           content: ' ', isEventCapture: 0, zOrderIndex: 6, paddingLength: 0 }),
       ],
       imageObject: [
+        new ImageContainerProperty({ containerID: 10, containerName: 'credit', xPosition: 304, yPosition: 198,
+          width: 128, height: 20, zOrderIndex: 5 }),
         new ImageContainerProperty({ containerID: 2, containerName: 'map', xPosition: 144, yPosition: 52,
           width: CONFIG.width, height: CONFIG.height, zOrderIndex: 2 }),
         new ImageContainerProperty({ containerID: 6, containerName: 'marker', xPosition: 288 - CONFIG.markerSize / 2,
@@ -83,10 +113,10 @@ export class GlassesDisplay implements Display {
       ],
     };
     return visible ? layout : {
-      containerTotalNum: 3,
+      menuObject, containerTotalNum: 3,
       textObject: [layout.textObject[0], new TextContainerProperty({
         containerID: 9, containerName: 'hint', xPosition: 16, yPosition: 36, width: 544, height: 32,
-        content: 'タップで地図を表示する', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0,
+        content: ' ', isEventCapture: 0, zOrderIndex: 3, paddingLength: 0,
       })],
       imageObject: [new ImageContainerProperty({ containerID: 8, containerName: 'brand',
         xPosition: 16, yPosition: 8, width: 72, height: 20, zOrderIndex: 2 })],
@@ -96,6 +126,9 @@ export class GlassesDisplay implements Display {
   async connect(): Promise<void> {
     this.disposed = false;
     this.visible = false;
+    this.creditsPage = null;
+    this.overlayOpen = false;
+    this.creditSent = false;
     this.setConnection('connecting');
     try {
       if (!window.flutter_inappwebview?.callHandler) {
@@ -105,6 +138,7 @@ export class GlassesDisplay implements Display {
       const bridge = await withTimeout(waitForEvenAppBridge(), CONFIG.bridgeTimeoutMs, 'Even Appとの接続がタイムアウトしました。');
       this.bridge = bridge;
       const layout = this.layout(false);
+      validateImageContainers(layout.imageObject);
       if (!window.__mappopPageCreated) {
         const result = await withTimeout(bridge.createStartUpPageContainer(new CreateStartUpPageContainer(layout)),
           CONFIG.bridgeTimeoutMs, 'G2画面の作成がタイムアウトしました。終了して開き直してください。');
@@ -115,12 +149,11 @@ export class GlassesDisplay implements Display {
           CONFIG.bridgeTimeoutMs, 'G2画面を更新できません。終了して開き直してください。');
         if (!rebuilt) throw new Error('G2画面を更新できません。終了して開き直してください。');
       }
-      window.__mappopLayoutVersion = 3;
+      window.__mappopLayoutVersion = 4;
       this.textContents.clear();
       this.unsubscribers.splice(0).forEach(unsubscribe => unsubscribe());
       this.unsubscribers.push(bridge.onEvenHubEvent(event => this.handleEvent(event)));
       this.setConnection('connected');
-      await this.images.run(() => this.nativeImage(8, 'brand', BRAND_BYTES, new AbortController().signal));
     } catch (error) {
       this.setConnection('error');
       throw new AppError('connection', error instanceof Error ? error.message : 'Even Appに接続できません。');
@@ -131,36 +164,66 @@ export class GlassesDisplay implements Display {
 
   async setVisible(visible: boolean): Promise<void> {
     this.visible = visible;
+    this.creditsPage = null;
+    await this.rebuild();
+  }
+
+  private async rebuild(): Promise<void> {
     const revision = ++this.visibilityRevision;
+    this.introRevision++;
     this.menuRevision++;
-    // Wait for any native image already in flight, then drain text writes before
-    // replacing the page. Old image/status work cannot repaint a hidden screen.
     await this.images.run(() => this.text.run(async () => {
       if (revision !== this.visibilityRevision || this.disposed || this.connection === 'preview') return;
       const bridge = this.appBridge;
       if (!bridge) throw new AppError('connection', 'G2に接続されていません。開き直してください。');
-      const rebuilt = await withTimeout(bridge.rebuildPageContainer(new RebuildPageContainer(this.layout(visible))),
+      const layout = this.layout(this.visible);
+      validateImageContainers(layout.imageObject);
+      const rebuilt = await withTimeout(bridge.rebuildPageContainer(new RebuildPageContainer(layout)),
         CONFIG.bridgeTimeoutMs, 'G2の表示を切り替えられません。開き直してください。');
       if (!rebuilt) throw new AppError('image', 'G2の表示を切り替えられません。開き直してください。');
       this.textContents.clear();
-      if (!visible && revision === this.visibilityRevision) {
-        await this.nativeImage(8, 'brand', BRAND_BYTES, new AbortController().signal);
-      }
+      this.creditSent = false;
     }));
+  }
+
+  async setIntro(visible: boolean): Promise<void> {
+    const revision = ++this.introRevision;
+    await this.images.run(() => this.text.run(async () => {
+      const current = () => revision === this.introRevision && !this.visible && this.creditsPage === null && !this.overlayOpen && !this.disposed;
+      if (!current() || this.connection === 'preview') return;
+      await this.nativeImage(8, 'brand', visible ? BRAND_BYTES : BLANK_BYTES, new AbortController().signal);
+      if (!current()) return;
+      const ok = await withTimeout(this.appBridge!.textContainerUpgrade(new TextContainerUpgrade({
+        containerID: 9, containerName: 'hint', content: visible ? 'タップで地図を表示する' : ' ',
+      })), CONFIG.bridgeTimeoutMs, '起動案内の更新がタイムアウトしました。');
+      if (!ok) throw new AppError('image', '起動案内を更新できません。');
+    }));
+  }
+
+  async setOrientation(orientation: Orientation): Promise<void> {
+    this.orientation = orientation;
+    await this.rebuild();
+  }
+
+  async setCredits(page: number | null): Promise<void> {
+    this.creditsPage = page;
+    await this.rebuild();
   }
 
   async send(frame: Frame, signal: AbortSignal, markerVisible = true): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
-      if (!this.visible) throw abortError();
+      if (!this.visible || this.creditsPage !== null || this.overlayOpen) throw abortError();
       if (this.connection === 'preview') return 'preview';
+      if (frame.kind === 'map' && !this.creditSent) {
+        await this.nativeImage(10, 'credit', CREDIT_BYTES, signal);
+        this.creditSent = true;
+      }
       await this.nativeImage(2, 'map', frame.bytes, signal);
       await this.nativeImage(6, 'marker', frame.marker[markerVisible ? 'on' : 'off'].bytes, signal);
       await this.text.run(async () => {
         if (signal.aborted) throw abortError();
         await this.upgrade(3, 'title', this.mode.startsWith('mock') ? 'MapPop · モック / MOCK'
-          : frame.kind === 'test' ? 'MapPop · TEST IMAGE' : 'MapPop · N ↑');
-        if (signal.aborted) throw abortError();
-        await this.upgrade(5, 'credit', frame.kind === 'map' ? TILE_PROVIDER.attribution : ' ');
+          : frame.kind === 'test' ? 'MapPop · TEST IMAGE' : `MapPop · ${orientationLabel(this.orientation)}`);
       }, signal);
       return 'success';
     }, signal);
@@ -168,7 +231,7 @@ export class GlassesDisplay implements Display {
 
   async sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
-      if (!this.visible) throw abortError();
+      if (!this.visible || this.creditsPage !== null || this.overlayOpen) throw abortError();
       if (this.connection === 'preview') return 'preview';
       await this.nativeImage(6, 'marker', marker.bytes, signal);
       return 'success';
@@ -176,7 +239,7 @@ export class GlassesDisplay implements Display {
   }
 
   private async nativeImage(id: number, name: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
-    if (signal.aborted || (!this.visible && id !== 8)) throw abortError();
+    if (signal.aborted || this.disposed || this.overlayOpen || this.creditsPage !== null || (!this.visible && id !== 8) || (this.visible && id === 8)) throw abortError();
     const bridge = this.appBridge;
     if (!bridge) throw new AppError('connection', 'G2に接続されていません。終了して開き直してください。');
     if (this.imageTimedOut) throw new AppError('image', '画像送信の応答がありません。G2で終了し、MapPopを開き直してください。');
@@ -193,22 +256,22 @@ export class GlassesDisplay implements Display {
     if (result !== ImageRawDataUpdateResult.success) throw new AppError('image', `G2画像送信: ${result}。非表示にして再表示してください。`);
   }
 
-  async setZoomMenu(zoom: number | null): Promise<void> {
+  async setZoomMenu(zoom: Zoom | null): Promise<void> {
     const revision = ++this.menuRevision;
-    const content = zoom === null ? ' ' : ZOOM_LEVELS.map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');
+    const content = zoom === null ? ' ' : zoomChoices(zoom);
     await this.text.run(async () => {
-      if (revision !== this.menuRevision || this.disposed || !this.visible) return;
+      if (revision !== this.menuRevision || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen) return;
       await this.upgrade(7, 'zoomChoices', content);
     });
   }
 
   async status(content: string): Promise<void> {
-    if (!this.appBridge || this.disposed || !this.visible) return;
+    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen) return;
     await this.text.run(() => this.upgrade(4, 'status', content));
   }
 
   private async upgrade(id: number, name: string, content: string): Promise<void> {
-    if (!this.appBridge || this.disposed || !this.visible || this.textContents.get(id) === content) return;
+    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen || this.textContents.get(id) === content) return;
     const upgraded = await withTimeout(this.bridge!.textContainerUpgrade(new TextContainerUpgrade({
       containerID: id, containerName: name, content,
     })), CONFIG.bridgeTimeoutMs, 'G2の状態表示を更新できません。');
@@ -216,19 +279,36 @@ export class GlassesDisplay implements Display {
     this.textContents.set(id, content);
   }
 
-  async restoreZoom(): Promise<number | null> {
+  async restoreZoom(): Promise<Zoom | null> {
     const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.zoom'), CONFIG.bridgeTimeoutMs, '倍率を読み込めません。')
       : localStorage.getItem('mappop.zoom');
-    const zoom = value === null ? NaN : Number(value);
+    const zoom = value === 'widest' ? 'widest' : value === null ? NaN : Number(value.replace(/^zoom:/, ''));
     return ZOOM_LEVELS.includes(zoom) ? zoom : null;
   }
 
-  async saveZoom(zoom: number): Promise<void> {
+  async saveZoom(zoom: Zoom): Promise<void> {
     await this.storage.run(async () => {
       if (this.appBridge) {
-        const saved = await withTimeout(this.appBridge.setLocalStorage('mappop.zoom', String(zoom)), CONFIG.bridgeTimeoutMs, '倍率を保存できません。');
+        const saved = await withTimeout(this.appBridge.setLocalStorage('mappop.zoom', zoom === 'widest' ? 'widest' : `zoom:${zoom}`), CONFIG.bridgeTimeoutMs, '倍率を保存できません。');
         if (!saved) throw new Error('倍率を保存できません。');
-      } else localStorage.setItem('mappop.zoom', String(zoom));
+      } else localStorage.setItem('mappop.zoom', zoom === 'widest' ? 'widest' : `zoom:${zoom}`);
+    });
+  }
+
+  async restoreOrientation(): Promise<Orientation> {
+    const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.orientation'), CONFIG.bridgeTimeoutMs, 'Up方向を読み込めません。')
+      : localStorage.getItem('mappop.orientation');
+    this.orientation = value === 'travel' ? 'travel' : 'north';
+    await this.rebuild();
+    return this.orientation;
+  }
+
+  async saveOrientation(orientation: Orientation): Promise<void> {
+    await this.storage.run(async () => {
+      if (this.appBridge) {
+        const saved = await withTimeout(this.appBridge.setLocalStorage('mappop.orientation', orientation), CONFIG.bridgeTimeoutMs, 'Up方向を保存できません。');
+        if (!saved) throw new Error('Up方向を保存できません。');
+      } else localStorage.setItem('mappop.orientation', orientation);
     });
   }
 
@@ -239,13 +319,23 @@ export class GlassesDisplay implements Display {
   private handleEvent(event: EvenHubEvent): void {
     const sys = event.sysEvent?.eventType;
     if (sys === OsEventTypeList.SYSTEM_EXIT_EVENT || sys === OsEventTypeList.ABNORMAL_EXIT_EVENT) { this.onExit(); return; }
-    if (sys === OsEventTypeList.FOREGROUND_ENTER_EVENT) { this.onResume(); return; }
+    if (sys === OsEventTypeList.FOREGROUND_ENTER_EVENT) { this.overlayOpen = true; this.onOverlay(true); return; }
+    if (sys === OsEventTypeList.FOREGROUND_EXIT_EVENT) { this.overlayOpen = false; this.onOverlay(false); return; }
+    if (event.menuItemClickEvent) {
+      const id = event.menuItemClickEvent.itemID;
+      if (id === 1) this.onMenuAction('orientation');
+      else if (id === 2) this.onMenuAction('credits');
+      return;
+    }
+    if (this.overlayOpen) return;
     const gesture = gestureFromEvent(event);
     if (gesture) this.onGesture(gesture);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.introRevision++;
+    this.visibilityRevision++;
     this.menuRevision++;
     this.unsubscribers.splice(0).forEach(unsubscribe => unsubscribe());
   }

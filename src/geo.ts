@@ -1,4 +1,5 @@
-import type { Fix } from './types';
+import { CONFIG, WIDEST_DIAMETER_METERS } from './config';
+import type { Fix, Zoom } from './types';
 
 const TILE_SIZE = 256;
 const MAX_LATITUDE = 85.05112878;
@@ -26,9 +27,9 @@ export function visibleTiles(fix: Fix, zoom: number, width: number, height: numb
   const top = center.y - height / 2;
   const count = 2 ** zoom;
   const tiles: VisibleTile[] = [];
-  for (let ty = Math.floor(top / TILE_SIZE); ty <= Math.floor((top + height - 1) / TILE_SIZE); ty++) {
+  for (let ty = Math.floor(top / TILE_SIZE); ty < Math.ceil((top + height) / TILE_SIZE); ty++) {
     if (ty < 0 || ty >= count) continue;
-    for (let tx = Math.floor(left / TILE_SIZE); tx <= Math.floor((left + width - 1) / TILE_SIZE); tx++) {
+    for (let tx = Math.floor(left / TILE_SIZE); tx < Math.ceil((left + width) / TILE_SIZE); tx++) {
       tiles.push({ z: zoom, x: ((tx % count) + count) % count, y: ty,
         left: tx * TILE_SIZE - left, top: ty * TILE_SIZE - top });
     }
@@ -48,4 +49,34 @@ export function distanceMeters(a: Fix, b: Fix): number {
 export function shouldUpdate(fix: Fix, displayed: Fix | null, elapsedMs: number,
   movementMeters: number, intervalMs: number): boolean {
   return !displayed || (elapsedMs >= intervalMs && distanceMeters(displayed, fix) >= movementMeters);
+}
+
+export function bearingDegrees(a: Fix, b: Fix): number {
+  const rad = Math.PI / 180;
+  const delta = (b.longitude - a.longitude) * rad;
+  const y = Math.sin(delta) * Math.cos(b.latitude * rad);
+  const x = Math.cos(a.latitude * rad) * Math.sin(b.latitude * rad)
+    - Math.sin(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.cos(delta);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
+
+export function reliableMovement(a: Fix, b: Fix): boolean {
+  const accuracy = (fix: Fix) => fix.accuracy !== undefined && Number.isFinite(fix.accuracy) && fix.accuracy >= 0 ? fix.accuracy : 10;
+  return distanceMeters(a, b) >= Math.max(CONFIG.movementMeters, accuracy(a) + accuracy(b));
+}
+
+export function resolveZoom(zoom: Zoom, fix: Fix): number {
+  if (zoom !== 'widest') return zoom;
+  // Use the poleward edge for a conservative Mercator scale over the circle.
+  const latitude = Math.min(MAX_LATITUDE, Math.abs(fix.latitude) + WIDEST_DIAMETER_METERS / 2 / 111_195);
+  const metersPerPixelAtZero = 2 * Math.PI * 6_378_137 * Math.cos(latitude * Math.PI / 180) / TILE_SIZE;
+  const availablePixels = Math.min(CONFIG.width, CONFIG.height) / 1.1;
+  return Math.max(0, Math.min(19, Math.floor(Math.log2(metersPerPixelAtZero * availablePixels / WIDEST_DIAMETER_METERS))));
+}
+
+export function rotatedExtent(width: number, height: number, bearing: number): { width: number; height: number } {
+  const radians = bearing * Math.PI / 180;
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  return { width: Math.ceil(width * cos + height * sin), height: Math.ceil(width * sin + height * cos) };
 }
