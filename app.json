@@ -1,0 +1,20 @@
+{
+  "package_id": "io.github.watlablog.mappop",
+  "edition": "202601",
+  "name": "MapPop",
+  "version": "0.1.0",
+  "min_sdk_version": "0.0.16",
+  "entrypoint": "index.html",
+  "permissions": [
+    {
+      "name": "network",
+      "desc": "現在地周辺のOpenStreetMap地図タイルを取得してG2に表示します。",
+      "whitelist": ["https://tile.openstreetmap.org"]
+    },
+    {
+      "name": "location",
+      "desc": "iPhoneの現在地を取得し、歩行に合わせて地図を更新します。"
+    }
+  ],
+  "supported_languages": ["ja", "en"]
+}

@@ -1,0 +1,11 @@
+/mappop-mvp.md
+node_modules/
+dist/
+artifacts/
+coverage/
+playwright-report/
+test-results/
+*.ehpk
+.env
+.env.local
+.DS_Store

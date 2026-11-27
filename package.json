@@ -1,0 +1,32 @@
+{
+  "name": "even-map-pop",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:browser": "node scripts/browser-check.mjs",
+    "test:simulator": "node scripts/simulator-check.mjs",
+    "simulate": "node node_modules/@evenrealities/evenhub-simulator/bin/index.js http://localhost:5173",
+    "pack": "npm run build && evenhub pack app.json dist --sdk-ver 0.0.16 -o mappop.ehpk"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "0.2.0",
+    "@evenrealities/evenhub-simulator": "0.9.5",
+    "@playwright/test": "1.65.1",
+    "pngjs": "^7.0.0",
+    "typescript": "^5.9.3",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

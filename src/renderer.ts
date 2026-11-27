@@ -1,0 +1,116 @@
+import { CONFIG } from './config';
+import { visibleTiles } from './geo';
+import { abortError } from './async';
+import { AppError } from './types';
+import type { Fix, Frame, MapRenderer } from './types';
+import type { TileClient } from './tiles';
+
+// OSM Standard has white road surfaces on off-white land. Inverting luminance
+// alone would turn those roads black and emphasize buildings instead. Keep
+// road surfaces bright, dark label/rail ink secondary, and suppress land fills.
+export function mapBrightness(red: number, green: number, blue: number): number {
+  const low = Math.min(red, green, blue);
+  const high = Math.max(red, green, blue);
+  const luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722;
+  let value = 0;
+  if (low >= 248 && high - low < 8) value = 204;
+  else if (red > 235 && green > 130 && green < 238 && blue < 220 && red - blue > 40) value = 221;
+  else if (luminance < 90) value = 102;
+  else if (luminance < 145 && high - low < 35) value = 68;
+  return value;
+}
+
+function canvas(): { element: HTMLCanvasElement; context: CanvasRenderingContext2D } {
+  const element = document.createElement('canvas');
+  element.width = CONFIG.width;
+  element.height = CONFIG.height;
+  const context = element.getContext('2d', { willReadFrequently: true });
+  if (!context) throw new AppError('map', '画像を描画するCanvasを利用できません。');
+  return { element, context };
+}
+
+function marker(ctx: CanvasRenderingContext2D): void {
+  const x = CONFIG.width / 2;
+  const y = CONFIG.height / 2;
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(x, y, 2, 0, Math.PI * 2); ctx.fill();
+}
+
+async function frame(element: HTMLCanvasElement, kind: Frame['kind']): Promise<Frame> {
+  const blob = await new Promise<Blob>((resolve, reject) => element.toBlob(
+    value => value ? resolve(value) : reject(new AppError('image', 'PNG画像を生成できません。')), 'image/png'));
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), preview: element, kind };
+}
+
+async function loadTile(blob: Blob, signal: AbortSignal): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      const cleanup = () => { signal.removeEventListener('abort', abort); image.onload = null; image.onerror = null; };
+      const abort = () => { cleanup(); image.src = ''; reject(abortError()); };
+      if (signal.aborted) { reject(abortError()); return; }
+      signal.addEventListener('abort', abort, { once: true });
+      image.onload = () => { cleanup(); resolve(image); };
+      image.onerror = () => { cleanup(); reject(new AppError('map', '地図画像を読み込めません。')); };
+      image.src = url;
+    });
+  } finally { URL.revokeObjectURL(url); }
+}
+
+export class CanvasMapRenderer implements MapRenderer {
+  constructor(private readonly tiles: TileClient) {}
+
+  async testImage(): Promise<Frame> {
+    const { element, context: ctx } = canvas();
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+    ctx.strokeStyle = '#aaa'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 95); ctx.lineTo(88, 95); ctx.lineTo(205, 25); ctx.lineTo(288, 25); ctx.stroke();
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(55, 0); ctx.lineTo(55, 144); ctx.moveTo(220, 0); ctx.lineTo(220, 144); ctx.stroke();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#666';
+    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(288, 115); ctx.stroke();
+    marker(ctx);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('N ↑', 8, 16);
+    ctx.font = '10px sans-serif'; ctx.fillText('TEST IMAGE', 213, 136);
+    return frame(element, 'test');
+  }
+
+  async map(fix: Fix, signal: AbortSignal): Promise<Frame> {
+    const { element, context: ctx } = canvas();
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+    const tiles = visibleTiles(fix, CONFIG.zoom, CONFIG.width, CONFIG.height);
+    const localAbort = new AbortController();
+    const abort = () => localAbort.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) localAbort.abort();
+    try {
+      await Promise.all(tiles.map(async tile => {
+        const image = await loadTile(await this.tiles.get(tile, localAbort.signal), localAbort.signal);
+        if (localAbort.signal.aborted) throw abortError();
+        ctx.drawImage(image, tile.left, tile.top, 256, 256);
+      }));
+      if (signal.aborted) throw abortError();
+      const pixels = ctx.getImageData(0, 0, CONFIG.width, CONFIG.height);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        const value = mapBrightness(pixels.data[i], pixels.data[i + 1], pixels.data[i + 2]);
+        pixels.data[i] = value; pixels.data[i + 1] = value; pixels.data[i + 2] = value;
+        pixels.data[i + 3] = 255;
+      }
+      ctx.putImageData(pixels, 0, 0);
+      marker(ctx);
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 28, 20);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('N ↑', 5, 14);
+      return await frame(element, 'map');
+    } catch (error) {
+      localAbort.abort();
+      if (signal.aborted) throw abortError();
+      if (error instanceof AppError) throw error;
+      throw new AppError('map', `地図の描画に失敗しました（${error instanceof Error ? error.message : '不明なエラー'}）。`);
+    } finally { signal.removeEventListener('abort', abort); }
+  }
+}
