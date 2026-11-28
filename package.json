@@ -1,7 +1,7 @@
 {
   "name": "even-map-pop",
   "private": true,
-  "version": "0.3.2",
+  "version": "0.4.3",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -16,10 +16,14 @@
     "test:simulator": "node scripts/simulator-check.mjs",
     "test:simulator:controls": "node scripts/simulator-controls.mjs",
     "simulate": "node node_modules/@evenrealities/evenhub-simulator/bin/index.js http://localhost:5173",
-    "pack": "npm run build && evenhub pack app.json dist --sdk-ver 0.0.16 -o mappop.ehpk"
+    "pack": "npm run build && evenhub pack app.json dist --sdk-ver 0.0.16 -o mappop.ehpk",
+    "test:speech": "node scripts/speech-check.mjs",
+    "test:speech:progress": "node scripts/speech-progress-check.mjs",
+    "test:location": "node scripts/location-check.mjs"
   },
   "dependencies": {
-    "@evenrealities/even_hub_sdk": "0.0.16"
+    "@evenrealities/even_hub_sdk": "0.0.16",
+    "@huggingface/transformers": "4.3.2"
   },
   "devDependencies": {
     "@evenrealities/evenhub-cli": "0.2.0",

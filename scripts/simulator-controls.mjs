@@ -123,7 +123,8 @@ await input('context_menu'); await pause(400); await save('native-menu-travel', 
 await input('down'); await input('click');
 await pause(300); await save('credits', await screenshot());
 check(leftPixels(await screenshot()) > 50, 'Native credits action did not open its page');
-await input('down'); await save('sdk-license', await screenshot());
+for (let i = 0; i < 3; i++) await input('down');
+await save('sdk-license', await screenshot());
 await input('click'); await pause(300);
 check(leftPixels(await screenshot()) === 0, 'Tap did not return from credits to the map');
 

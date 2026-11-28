@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bearingDegrees, distanceMeters, reliableMovement, resolveZoom, rotatedExtent, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
+import { bearingDegrees, distanceLabel, distanceMeters, overviewZoom, screenOffset, reliableMovement, resolveZoom, rotatedExtent, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
 import { MOCK_ORIGIN, RANGE_DIAMETER_METERS, WIDEST_DIAMETER_METERS, ZOOM_LEVELS, zoomChoices, zoomLabel } from '../src/config';
 
 describe('map projection and update thresholds', () => {
@@ -112,4 +112,20 @@ it.each(['1km', '5km', '10km'] as const)('fits the %s circle with margin, accoun
   }
   const zooms = ['1km', '5km', '10km', 'widest'].map(range => resolveZoom(range as '1km' | '5km' | '10km' | 'widest', MOCK_ORIGIN));
   expect(zooms).toEqual([14, 11, 10, 7]);
+});
+
+
+it('fits near and distant destinations with padding in either orientation and across the date line', () => {
+  for (const origin of [MOCK_ORIGIN, { latitude: 35, longitude: 179.99 }]) {
+    for (const target of [{ latitude: 43.06, longitude: 141.35 }, { ...MOCK_ORIGIN, longitude: 139.768 }, { latitude: 35, longitude: -179.99 }]) {
+      for (const bearing of [0, 45, 90, 270]) {
+        const zoom = overviewZoom(origin, target, bearing), offset = screenOffset(origin, target, zoom, bearing);
+        expect(Math.abs(offset.x)).toBeLessThanOrEqual(124.001);
+        expect(Math.abs(offset.y)).toBeLessThanOrEqual(52.001);
+      }
+    }
+  }
+  expect(overviewZoom(MOCK_ORIGIN, MOCK_ORIGIN, 0)).toBe(19);
+  expect(distanceLabel(4)).toBe('直線 10m未満'); expect(distanceLabel(424)).toBe('直線 約420m');
+  expect(distanceLabel(1234)).toBe('直線 約1.2km');
 });

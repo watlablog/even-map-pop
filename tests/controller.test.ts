@@ -5,22 +5,24 @@ import { AppError } from '../src/types';
 import type { Display, Fix, Frame, LocationSource, MapRenderer } from '../src/types';
 import { image } from './fixtures';
 
-function harness() {
+function harness(voice?: { audio: import('../src/audio').AudioCapture; recognizer: import('../src/speech').SpeechRecognizer; provider: import('../src/places').PlaceSearchProvider }) {
+  let lastFix = moved(0);
   let emit!: (fix: Fix) => void;
   let error!: (failure: unknown) => void;
   const source: LocationSource = {
+    requestCurrent: vi.fn(async () => lastFix),
     start: vi.fn(async (onFix, onError) => { emit = onFix; error = onError; }), stop: vi.fn(async () => undefined),
   };
   const display: Display = { send: vi.fn(async () => 'success' as const), status: vi.fn(async () => undefined),
     sendMarker: vi.fn(async () => 'success' as const), setZoomMenu: vi.fn(async () => undefined), setVisible: vi.fn(async () => undefined),
-    setIntro: vi.fn(async () => undefined), setOrientation: vi.fn(async () => undefined), setCredits: vi.fn(async () => undefined) };
-  const renderer: MapRenderer = { testImage: vi.fn(async () => image), map: vi.fn(async () => image) };
+    setIntro: vi.fn(async () => undefined), setOrientation: vi.fn(async () => undefined), setCredits: vi.fn(async () => undefined), setSearch: vi.fn(async () => undefined), setDestination: vi.fn() };
+  const renderer: MapRenderer = { testImage: vi.fn(async () => image), map: vi.fn(async (fix, zoom) => ({ ...image, bytes: new TextEncoder().encode(JSON.stringify([fix, zoom])) })) };
   const onFrame = vi.fn();
   const saveZoom = vi.fn(async () => undefined);
   const saveOrientation = vi.fn(async () => undefined);
   const onExitRequest = vi.fn(async () => undefined);
-  const controller = new MapPopController({ display, renderer, sourceFor: () => source, onChange: vi.fn(), onFrame, saveZoom, saveOrientation, onExitRequest });
-  return { controller, source, display, renderer, onFrame, saveZoom, saveOrientation, onExitRequest, emit: (fix: Fix) => emit(fix), error: (failure: unknown) => error(failure) };
+  const controller = new MapPopController({ display, renderer, sourceFor: () => source, onChange: vi.fn(), onFrame, saveZoom, saveOrientation, onExitRequest, voice });
+  return { controller, source, display, renderer, onFrame, saveZoom, saveOrientation, onExitRequest, emit: (fix: Fix) => { lastFix = fix; emit(fix); }, error: (failure: unknown) => error(failure) };
 }
 const moved = (meters: number): Fix => ({ ...MOCK_ORIGIN, latitude: MOCK_ORIGIN.latitude + meters / 111195 });
 const flush = () => vi.advanceTimersByTimeAsync(0);
@@ -107,20 +109,20 @@ describe('walking updates', () => {
     h.error(new AppError('permission', '位置情報を許可してください'));
     expect(h.controller.state.mode).toBe('real');
     expect(h.controller.state.issue?.kind).toBe('permission');
-    h.emit({ ...moved(0), timestamp: 20 }); await flush();
-    h.emit({ ...moved(100), timestamp: 10 }); await flush();
-    expect(h.controller.state.fix?.timestamp).toBe(20);
+    h.emit({ ...moved(0), timestamp: Date.now() }); await flush();
+    h.emit({ ...moved(100), timestamp: Date.now() - 1000 }); await flush();
+    expect(h.controller.state.fix?.timestamp).toBe(Date.now());
     expect(h.controller.state.issue).toBeNull();
     await h.controller.stop();
   });
 
-  it('rearms real tracking on resume but respects a user stop', async () => {
+  it('keeps healthy real tracking on resume and respects a user stop', async () => {
     const h = harness();
     await h.controller.start('real'); await h.controller.resume();
-    expect(h.source.stop).toHaveBeenCalledTimes(1);
-    expect(h.source.start).toHaveBeenCalledTimes(2);
+    expect(h.source.stop).not.toHaveBeenCalled();
+    expect(h.source.start).toHaveBeenCalledTimes(1);
     await h.controller.stop(); await h.controller.resume();
-    expect(h.source.start).toHaveBeenCalledTimes(2);
+    expect(h.source.start).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -513,4 +515,202 @@ it.each([
   expect(h.controller.state.zoom).toBe(range);
   expect(h.saveZoom).toHaveBeenCalledWith(range);
   await h.controller.stop();
+});
+
+
+function searchHarness() {
+  const destination = { ...moved(500), id: 'N:7', name: '目的地カフェ', detail: '東京', source: 'photon' as const };
+  const audio = { start: vi.fn(async () => undefined), stop: vi.fn(async () => new Float32Array(16000).fill(0.05)), cancel: vi.fn(async () => undefined) };
+  const recognizer = { prepare: vi.fn<import('../src/speech').SpeechRecognizer['prepare']>(async () => undefined), transcribe: vi.fn(async () => '近くのカフェ'), dispose: vi.fn() };
+  const provider = { search: vi.fn(async () => ({ places: [destination], cached: false, canExpand: true })) };
+  return { ...harness({ audio, recognizer, provider }), audio, recognizer, provider, destination };
+}
+
+it('keeps GPS active but suspends map and marker writes during voice search, then fits a destination once', async () => {
+  const h = searchHarness(); await h.controller.start('mock-static'); h.emit(moved(0)); await flush();
+  await h.controller.nativeMenu('voice-search');
+  expect(h.controller.state.view).toBe('search'); expect(h.controller.state.search?.stage).toBe('recording');
+  h.emit(moved(20)); await vi.advanceTimersByTimeAsync(2000);
+  expect(h.renderer.map).toHaveBeenCalledTimes(1); expect(h.display.sendMarker).not.toHaveBeenCalled();
+  await h.controller.gesture('tap'); expect(h.controller.state.search?.stage).toBe('results');
+  expect(h.controller.state.destination).toBeNull();
+  await h.controller.gesture('tap'); await flush();
+  expect(h.controller.state.destination).toEqual(h.destination);
+  expect(h.controller.state.zoom).toBe('overview'); expect(h.controller.state.visible).toBe(true);
+  expect(h.saveZoom).not.toHaveBeenCalled();
+  const fitted = vi.mocked(h.renderer.map).mock.lastCall![1];
+  expect(vi.mocked(h.renderer.map).mock.lastCall![4]).toEqual(h.destination);
+  h.emit(moved(60)); await vi.advanceTimersByTimeAsync(5000);
+  expect(vi.mocked(h.renderer.map).mock.lastCall![1]).toBe(fitted);
+  await h.controller.gesture('tap'); await h.controller.gesture('tap'); h.emit(moved(60)); await flush();
+  expect(h.controller.state.zoom).toBe(17);
+  await h.controller.stop();
+});
+
+it('cancels a search entered from blank without restarting the expired intro or leaving GPS active', async () => {
+  const h = searchHarness(); h.controller.prepare('mock-static'); await vi.advanceTimersByTimeAsync(7000);
+  await h.controller.openSearch(); await flush();
+  expect(h.controller.state.visible).toBe(false); expect(h.controller.state.running).toBe(true);
+  await h.controller.gesture('double-tap');
+  expect(h.controller.state.view).toBe('blank'); expect(h.controller.state.running).toBe(false);
+  expect(h.source.stop).not.toHaveBeenCalled(); expect(h.source.start).not.toHaveBeenCalled(); expect(h.audio.cancel).toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('restores the original intro deadline after cancelling search before six seconds', async () => {
+  const h = searchHarness(); h.controller.prepare('mock-static'); await vi.advanceTimersByTimeAsync(2000);
+  await h.controller.openSearch(); await flush();
+  await h.controller.gesture('double-tap'); expect(h.controller.state.view).toBe('intro');
+  await vi.advanceTimersByTimeAsync(4000); expect(h.controller.state.view).toBe('blank');
+});
+
+it('stops recording when the system menu opens and returns without rearming it', async () => {
+  const h = searchHarness(); await h.controller.start('mock-static'); h.emit(moved(0)); await flush();
+  await h.controller.openSearch(); await h.controller.overlay(true); await h.controller.overlay(false); await flush();
+  expect(h.controller.state.view).toBe('map'); expect(h.controller.state.search).toBeNull();
+  expect(h.audio.cancel).toHaveBeenCalled(); expect(h.audio.start).toHaveBeenCalledTimes(1);
+  expect(h.source.start).toHaveBeenCalledTimes(1); await h.controller.stop();
+});
+
+it('clears a destination and returns from overview to the saved manual scale', async () => {
+  const h = searchHarness(); h.controller.restoreZoom('5km');
+  await h.controller.start('mock-static'); h.emit(moved(0)); await flush();
+  await h.controller.selectDestination(h.destination); await flush();
+  expect(h.controller.state.zoom).toBe('overview');
+  await h.controller.nativeMenu('clear-destination'); await flush();
+  expect(h.controller.state.zoom).toBe('5km'); expect(h.controller.state.destination).toBeNull();
+  await h.controller.stop();
+});
+
+it('still stops GPS and clears the display when microphone shutdown fails during search exit', async () => {
+  const h = searchHarness(); await h.controller.start('mock-static'); h.emit(moved(0)); await flush();
+  await h.controller.openSearch(); h.audio.cancel.mockRejectedValueOnce(new Error('マイク停止不明'));
+  await h.controller.stop();
+  expect(h.source.stop).toHaveBeenCalledTimes(1);
+  expect(h.controller.state.running).toBe(false); expect(h.controller.state.visible).toBe(false);
+  expect(h.controller.state.issue).toEqual({ kind: 'connection', message: 'マイク停止不明' });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reacquires location explicitly before searching, and does not contact search on location failure', async () => {
+  const h = searchHarness(); await h.controller.start('real'); h.emit(moved(0)); await flush();
+  await h.controller.openSearch();
+  vi.mocked(h.source.requestCurrent).mockRejectedValueOnce(new AppError('location', '再取得失敗'));
+  await h.controller.gesture('tap');
+  expect(h.controller.state.search?.message).toContain('再取得失敗');
+  expect(h.provider.search).not.toHaveBeenCalled(); expect(h.controller.state.destination).toBeNull();
+  vi.mocked(h.source.requestCurrent).mockResolvedValueOnce(moved(500));
+  await h.controller.gesture('tap');
+  expect(h.provider.search).toHaveBeenCalledWith('近くのカフェ', moved(500), 1000, expect.any(AbortSignal), { forceRefresh: true });
+  expect(h.controller.state.fix).toEqual(moved(500)); await h.controller.stop();
+});
+it('does not start continuous GPS for recording or results when search was opened from blank', async () => {
+  const h = searchHarness(); h.controller.prepare('real'); await h.controller.openSearch();
+  expect(h.source.start).not.toHaveBeenCalled(); expect(h.source.requestCurrent).not.toHaveBeenCalled();
+  await h.controller.gesture('tap'); expect(h.source.requestCurrent).toHaveBeenCalledTimes(1);
+  expect(h.source.start).not.toHaveBeenCalled();
+  await h.controller.gesture('tap'); await flush();
+  expect(h.controller.state.zoom).toBe('overview'); expect(h.source.start).toHaveBeenCalledTimes(1);
+  expect(h.provider.search).toHaveBeenCalledTimes(1); await h.controller.stop();
+});
+it('cancels recording when phone controls switch to a map, so stop cannot leave an orphaned mic', async () => {
+  const h = searchHarness(); await h.controller.openSearch();
+  expect(h.controller.state.search?.stage).toBe('recording');
+  const previous = h.audio.cancel.mock.calls.length;
+  await h.controller.start('real'); await h.controller.stop();
+  expect(h.audio.cancel.mock.calls.length).toBeGreaterThan(previous);
+  await vi.advanceTimersByTimeAsync(11000); expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+  expect(h.provider.search).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+});
+it('stops GPS and hides immediately even if microphone shutdown is still pending', async () => {
+  const h = searchHarness(); await h.controller.start('real'); h.emit(moved(0)); await flush(); await h.controller.openSearch();
+  let release!: () => void;
+  h.audio.cancel.mockImplementationOnce(() => new Promise<undefined>(resolve => { release = () => resolve(undefined); }));
+  const stopping = h.controller.stop(); await flush();
+  expect(h.source.stop).toHaveBeenCalledTimes(1); expect(h.display.setVisible).toHaveBeenLastCalledWith(false);
+  expect(h.controller.state.running).toBe(false); release(); await stopping;
+});
+it('bounds transient map recovery to three retries and pauses permanent map errors', async () => {
+  const { MapFetchError } = await import('../src/types');
+  const h = harness(); vi.mocked(h.renderer.map).mockRejectedValue(new MapFetchError('offline', true));
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  for (const delay of [5000, 15000, 60000]) await vi.advanceTimersByTimeAsync(delay);
+  expect(h.renderer.map).toHaveBeenCalledTimes(4);
+  h.emit(moved(30)); await vi.advanceTimersByTimeAsync(120000); expect(h.renderer.map).toHaveBeenCalledTimes(4);
+  vi.mocked(h.renderer.map).mockRejectedValue(new MapFetchError('blocked', false, 403));
+  await h.controller.retry(); await flush();
+  expect(h.renderer.map).toHaveBeenCalledTimes(5);
+  h.emit(moved(60)); await vi.advanceTimersByTimeAsync(120000); expect(h.renderer.map).toHaveBeenCalledTimes(5);
+  await h.controller.stop();
+});
+it('skips identical map bytes without suppressing restores after a native page rebuild', async () => {
+  const h = harness(); vi.mocked(h.renderer.map).mockResolvedValue(image);
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  h.emit(moved(20)); await vi.advanceTimersByTimeAsync(5000);
+  expect(h.renderer.map).toHaveBeenCalledTimes(2); expect(h.display.send).toHaveBeenCalledTimes(1);
+  await h.controller.nativeMenu('credits'); await h.controller.gesture('tap'); await flush();
+  expect(h.display.send).toHaveBeenCalledTimes(2); await h.controller.stop();
+});
+it('rejects malformed timestamp metadata without rejecting the next correctly ordered fix', async () => {
+  const h = harness(); await h.controller.start('real');
+  h.emit({ ...moved(0), timestamp: Date.now() + 3600000 });
+  h.emit({ ...moved(20), timestamp: Date.now() });
+  expect(h.controller.state.fix!.latitude).toBe(moved(20).latitude); await h.controller.stop();
+});
+it('restarts a stale subscription once on resume while preserving scale, bearing and destination', async () => {
+  const h = searchHarness(); h.controller.restoreZoom('5km'); await h.controller.start('real'); h.emit(moved(0)); await flush();
+  h.controller.state.bearing = 90; const frameCount = h.onFrame.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(31000); await h.controller.resume();
+  expect(h.source.start).toHaveBeenCalledTimes(2); expect(h.source.stop).toHaveBeenCalledTimes(1);
+  expect(h.controller.state.zoom).toBe('5km'); expect(h.controller.state.bearing).toBe(90);
+  expect(h.onFrame).toHaveBeenCalledTimes(frameCount); await h.controller.stop();
+});
+
+it('does not make an old measurement fresh merely because its packet is received again', async () => {
+  const h = harness(); await h.controller.start('real'); const stamp = Date.now();
+  h.emit({ ...moved(0), timestamp: stamp }); await flush();
+  await vi.advanceTimersByTimeAsync(31000); h.emit({ ...moved(0), timestamp: stamp });
+  expect(h.controller.state.stale).toBe(true);
+  h.emit({ ...moved(0), timestamp: Date.now() }); expect(h.controller.state.stale).toBe(false);
+  await h.controller.stop();
+});
+it('stops recording on a native display failure and exposes an error with a working double-tap exit', async () => {
+  const h = searchHarness();
+  let reject!: (error: Error) => void;
+  vi.mocked(h.display.setSearch).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await h.controller.openSearch();
+  reject(new Error('検索画面を更新できません。')); await flush();
+  expect(h.controller.state.search).toMatchObject({ stage: 'error', displayFailed: true, message: '検索画面を更新できません。' });
+  expect(h.recognizer.dispose).toHaveBeenCalledOnce(); expect(h.audio.cancel).toHaveBeenCalled();
+  const writes = vi.mocked(h.display.setSearch).mock.calls.length;
+  await vi.advanceTimersByTimeAsync(12000);
+  expect(h.recognizer.transcribe).not.toHaveBeenCalled();
+  expect(h.display.setSearch).toHaveBeenCalledTimes(writes);
+  await h.controller.gesture('tap'); expect(h.audio.start).toHaveBeenCalledTimes(1);
+  await h.controller.gesture('double-tap'); expect(h.controller.state.view).toBe('blank');
+  await h.controller.openSearch(); expect(h.controller.state.search?.stage).toBe('recording');
+  await h.controller.stop(); expect(vi.getTimerCount()).toBe(0);
+});
+it('ignores a delayed display failure from a search closed before a new search starts', async () => {
+  const h = searchHarness(); let reject!: (error: Error) => void;
+  vi.mocked(h.display.setSearch).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await h.controller.openSearch(); await h.controller.gesture('double-tap'); await h.controller.openSearch();
+  reject(new Error('古い画面')); await flush();
+  expect(h.controller.state.search?.stage).toBe('recording'); expect(h.recognizer.dispose).not.toHaveBeenCalled();
+  expect(h.controller.state.issue).toBeNull(); await h.controller.stop();
+});
+it('leaves the preparing stage and cancels its pending load when native page creation fails', async () => {
+  const h = searchHarness(); let reject!: (error: Error) => void;
+  vi.mocked(h.display.setSearch).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  h.recognizer.prepare.mockImplementationOnce(signal => new Promise((_, fail) => {
+    signal.addEventListener('abort', () => fail(new DOMException('cancelled', 'AbortError')), { once: true });
+  }));
+  const opening = h.controller.openSearch(); await flush();
+  expect(h.recognizer.prepare).toHaveBeenCalledOnce();
+  expect(h.controller.state.search?.stage).toBe('preparing');
+  reject(new Error('画面作成失敗')); await opening; await flush();
+  expect(h.controller.state.search).toMatchObject({ stage: 'error', displayFailed: true, message: '画面作成失敗' });
+  expect(h.recognizer.dispose).toHaveBeenCalledOnce(); expect(h.audio.start).not.toHaveBeenCalled();
+  await h.controller.gesture('double-tap'); expect(h.controller.state.view).toBe('blank');
+  expect(vi.getTimerCount()).toBe(0);
 });

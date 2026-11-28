@@ -152,7 +152,8 @@ try {
     status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
   }));
   await hostedContext.addInitScript(() => {
-    const stats = { starts: 0, gets: 0, stops: 0, images: [], layouts: [], texts: [], location: null, event: null };
+    const positions = new Set();
+    const stats = { starts: 0, gets: 0, stops: 0, images: [], layouts: [], texts: [], location: fix => positions.forEach(callback => callback(fix)), event: null };
     window.__native = stats;
     const acceptLayout = layout => {
       // Model firmware constraints the official simulator does not reject.
@@ -169,7 +170,7 @@ try {
       rebuildPageContainer: async layout => { acceptLayout(layout); return true; },
       getLocalStorage: async () => null,
       setLocalStorage: async () => true,
-      textContainerUpgrade: async text => { stats.texts.push(text); return true; },
+      textContainerUpgrade: async text => { stats.texts.push(text); return stats.layouts.at(-1).textObject.some(container => container.containerID === text.containerID); },
       updateImageRawData: async image => {
         const target = stats.layouts.at(-1).imageObject.find(container => container.containerID === image.containerID);
         if (!target) throw new Error('Image sent to a missing container');
@@ -179,7 +180,7 @@ try {
         stats.images.push(image.containerID); return 'success';
       },
       onEvenHubEvent: callback => { stats.event = callback; return () => { stats.event = null; }; },
-      onAppLocationChanged: callback => { stats.location = callback; return () => { stats.location = null; }; },
+      onAppLocationChanged: callback => { positions.add(callback); return () => positions.delete(callback); },
       startAppLocationUpdates: async () => { stats.starts++; return true; },
       stopAppLocationUpdates: async () => { stats.stops++; return true; },
       getAppLocation: async () => { stats.gets++; return { latitude: 35.681236, longitude: 139.767125, accuracy: 5 }; },
@@ -251,7 +252,7 @@ try {
     window.__native.event({ sysEvent: { eventType: 5 } });
   });
   await expect(hosted.locator('.credits-preview')).toContainText('OpenStreetMap');
-  await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
+  for (let i = 0; i < 3; i++) await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
   await expect(hosted.locator('.credits-preview')).toContainText('Even Hub SDK');
   await hosted.screenshot({ path: 'artifacts/browser-credits.png', fullPage: true });
   expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(framesBeforeCredits);

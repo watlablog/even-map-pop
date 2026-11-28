@@ -9,12 +9,15 @@ vi.mock('@evenrealities/even_hub_sdk', async importOriginal => ({
   ...await importOriginal<typeof import('@evenrealities/even_hub_sdk')>(), waitForEvenAppBridge: ready,
 }));
 
+type NativeLayout = { textObject?: { containerID: number }[] };
 function setup() {
+  const committedText = new Set<number>();
+  const commit = (layout: NativeLayout) => { committedText.clear(); for (const text of layout.textObject ?? []) committedText.add(text.containerID); };
   const native = {
-    createStartUpPageContainer: vi.fn(async () => 0),
-    rebuildPageContainer: vi.fn(async () => true),
+    createStartUpPageContainer: vi.fn(async (layout: NativeLayout) => { commit(layout); return 0; }),
+    rebuildPageContainer: vi.fn(async (layout: NativeLayout) => { commit(layout); return true; }),
     updateImageRawData: vi.fn<() => Promise<string>>().mockResolvedValue('success'),
-    textContainerUpgrade: vi.fn(async () => true),
+    textContainerUpgrade: vi.fn(async (text: { containerID: number; content?: string }) => committedText.has(text.containerID)),
     onEvenHubEvent: vi.fn((_callback: (event: import('@evenrealities/even_hub_sdk').EvenHubEvent) => void) => vi.fn()),
     getLocalStorage: vi.fn(async () => '18'),
     setLocalStorage: vi.fn(async () => true),
@@ -214,4 +217,118 @@ it.each(['1km', '5km', '10km'] as const)('persists and restores %s by range ID',
   expect(native.setLocalStorage).toHaveBeenLastCalledWith('mappop.zoom', range);
   native.getLocalStorage.mockResolvedValueOnce(range);
   expect(await display.restoreZoom()).toBe(range);
+});
+
+it('declares a text-only search screen, coalesces updates and prevents late map writes', async () => {
+  const { native, display } = setup(); await display.connect(); await display.setVisible(true);
+  await display.setSearch({ title: '話してください', rows: ['録音 0秒'], footer: 'タップで終了' });
+  expect(native.rebuildPageContainer).toHaveBeenLastCalledWith(expect.objectContaining({ containerTotalNum: 6, imageObject: [] }));
+  const rebuilds = native.rebuildPageContainer.mock.calls.length;
+  await display.setSearch({ title: '話してください', rows: ['録音 1秒'], footer: 'タップで終了' });
+  expect(native.rebuildPageContainer).toHaveBeenCalledTimes(rebuilds);
+  await expect(display.send(frame, new AbortController().signal)).rejects.toMatchObject({ name: 'AbortError' });
+  const pending = display.setSearch({ title: '古い検索結果', rows: [], footer: '' });
+  await display.setVisible(true); await pending;
+  expect(native.rebuildPageContainer).toHaveBeenLastCalledWith(expect.objectContaining({ containerTotalNum: 7 }));
+});
+
+it('routes voice and clear actions and never interprets audio as a tap', async () => {
+  const { native } = setup(), gesture = vi.fn(), action = vi.fn();
+  const display = new GlassesDisplay(vi.fn(), vi.fn(), gesture, action);
+  await display.connect();
+  const event = native.onEvenHubEvent.mock.calls[0][0];
+  event({ menuItemClickEvent: { itemID: 3 } as import('@evenrealities/even_hub_sdk').MenuItemClickEvent });
+  event({ menuItemClickEvent: { itemID: 4 } as import('@evenrealities/even_hub_sdk').MenuItemClickEvent });
+  event({ audioEvent: { audioPcm: new Uint8Array() } as import('@evenrealities/even_hub_sdk').AudioEvent, textEvent: new Text_ItemEvent() });
+  expect(action.mock.calls).toEqual([['voice-search'], ['clear-destination']]); expect(gesture).not.toHaveBeenCalled();
+});
+
+it('restores only valid destinations and never saves overview over the manual zoom', async () => {
+  const { native, display } = setup(); await display.connect();
+  const destination = { latitude: 35, longitude: 139, name: '目的地', detail: '東京', id: 'N:1', source: 'photon' as const };
+  await display.saveDestination(destination);
+  native.getLocalStorage.mockResolvedValueOnce(JSON.stringify(destination));
+  expect(await display.restoreDestination()).toEqual(destination);
+  native.getLocalStorage.mockResolvedValueOnce(JSON.stringify({ ...destination, latitude: 100 }));
+  expect(await display.restoreDestination()).toBeNull();
+  native.setLocalStorage.mockClear(); await display.saveZoom('overview'); expect(native.setLocalStorage).not.toHaveBeenCalled();
+});
+
+it('keeps only the latest pending status while yielding the text queue to page rebuilds', async () => {
+  const { native, display } = setup(); await display.connect(); await display.setVisible(true);
+  let release!: (value: boolean) => void;
+  native.textContainerUpgrade.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const first = display.status('最初'); await vi.waitFor(() => expect(native.textContainerUpgrade).toHaveBeenCalled());
+  const queued = [display.status('古い'), display.status('最新')];
+  release(true); await first; await Promise.all(queued);
+  await vi.waitFor(() => expect(native.textContainerUpgrade).toHaveBeenCalledTimes(2));
+  expect(native.textContainerUpgrade).toHaveBeenLastCalledWith(expect.objectContaining({ content: '最新' }));
+  expect(native.textContainerUpgrade.mock.calls.some(call => (call as unknown as [{ content: string }])[0].content === '古い')).toBe(false);
+});
+
+it('creates the native search containers before sending an immediate progress update', async () => {
+  const { display, native } = setup(); await display.connect(); await display.setVisible(true);
+  const first = display.setSearch({ title: '音声検索を準備中', rows: ['準備中'], footer: '取消' });
+  const progress = display.setSearch({ title: '音声検索を準備中', rows: ['接続を確認中\n0秒経過'], footer: '取消' });
+  await Promise.all([first, progress]);
+  expect(native.textContainerUpgrade.mock.results.every(result => result.type === 'return')).toBe(true);
+  const creation = native.rebuildPageContainer.mock.invocationCallOrder.at(-1)!;
+  expect(native.textContainerUpgrade.mock.invocationCallOrder.every(order => order > creation)).toBe(true);
+});
+it('keeps search updates behind an in-flight map image instead of overtaking its page rebuild', async () => {
+  const { display, native } = setup(); await display.connect(); await display.setVisible(true);
+  let release!: (value: string) => void;
+  native.updateImageRawData.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const sending = display.send(frame, new AbortController().signal).then(() => null, error => error);
+  await vi.waitFor(() => expect(native.updateImageRawData).toHaveBeenCalled());
+  const first = display.setSearch({ title: '準備中', rows: [], footer: '取消' });
+  const progress = display.setSearch({ title: '準備中', rows: ['接続を確認中'], footer: '取消' });
+  const finished = Promise.allSettled([first, progress]);
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+  const prematureUpdates = native.textContainerUpgrade.mock.calls.length;
+  release('success'); const sendError = await sending, results = await finished;
+  expect(prematureUpdates).toBe(0);
+  expect(sendError).toMatchObject({ name: 'AbortError' });
+  expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+});
+it('holds progress while the native search page is slow, then applies only the latest text', async () => {
+  const { display, native } = setup(); await display.connect(); await display.setVisible(true);
+  const rebuild = native.rebuildPageContainer.getMockImplementation()!;
+  let release!: () => void;
+  native.rebuildPageContainer.mockImplementationOnce(async layout => { await new Promise<void>(resolve => { release = resolve; }); return rebuild(layout); });
+  native.textContainerUpgrade.mockClear();
+  const first = display.setSearch({ title: '準備中', rows: [], footer: '取消' });
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const updates = [1, 2, 3].map(value => display.setSearch({ title: '準備中', rows: [`${value}秒経過`], footer: '取消' }));
+  await Promise.resolve(); expect(native.textContainerUpgrade).not.toHaveBeenCalled();
+  release(); await Promise.all([first, ...updates]);
+  expect(native.textContainerUpgrade).toHaveBeenCalledWith(expect.objectContaining({ containerID: 15, content: '3秒経過' }));
+  expect(native.textContainerUpgrade.mock.calls.some(([text]) => /[12]秒経過/.test(text.content ?? ''))).toBe(false);
+});
+it('does not write delayed progress into a page that was cancelled while being created', async () => {
+  const { display, native } = setup(); await display.connect(); await display.setVisible(true);
+  const rebuild = native.rebuildPageContainer.getMockImplementation()!;
+  let release!: () => void;
+  native.rebuildPageContainer.mockImplementationOnce(async layout => { await new Promise<void>(resolve => { release = resolve; }); return rebuild(layout); });
+  const first = display.setSearch({ title: '準備中', rows: [], footer: '取消' });
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  const progress = display.setSearch({ title: '進捗', rows: ['1秒'], footer: '取消' });
+  const hide = display.setVisible(false); release();
+  await Promise.all([first, progress, hide]);
+  expect(native.textContainerUpgrade).not.toHaveBeenCalled();
+  expect(native.rebuildPageContainer).toHaveBeenLastCalledWith(expect.objectContaining({ containerTotalNum: 3 }));
+});
+it('rejects progress after a failed search rebuild without writing missing native containers, then allows retry', async () => {
+  const { display, native } = setup(); await display.connect();
+  native.rebuildPageContainer.mockResolvedValueOnce(false);
+  const first = display.setSearch({ title: '準備中', rows: [], footer: '取消' });
+  const progress = display.setSearch({ title: '準備中', rows: ['0秒経過'], footer: '取消' });
+  await expect(Promise.allSettled([first, progress])).resolves.toEqual([
+    expect.objectContaining({ status: 'rejected' }), expect.objectContaining({ status: 'rejected' }),
+  ]);
+  expect(native.textContainerUpgrade).not.toHaveBeenCalled();
+  await display.setSearch(null);
+  await display.setSearch({ title: '再試行', rows: [], footer: '取消' });
+  await display.setSearch({ title: '再試行', rows: ['1秒経過'], footer: '取消' });
+  expect(native.textContainerUpgrade).toHaveBeenCalledWith(expect.objectContaining({ containerID: 15, content: '1秒経過' }));
 });

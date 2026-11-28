@@ -1,8 +1,8 @@
 import { CONFIG } from './config';
-import { rotatedExtent, visibleTiles } from './geo';
+import { rotatedExtent, screenOffset, visibleTiles } from './geo';
 import { abortError } from './async';
 import { AppError } from './types';
-import type { Fix, Frame, MapRenderer, MarkerImage } from './types';
+import type { Destination, Fix, Frame, MapRenderer, MarkerImage } from './types';
 import type { TileClient } from './tiles';
 
 // OSM Standard has white road surfaces on off-white land. Inverting luminance
@@ -42,6 +42,35 @@ function marker(ctx: CanvasRenderingContext2D, visible = true): void {
   }
 }
 
+function destinationPin(ctx: CanvasRenderingContext2D, origin: Fix, destination: Destination, zoom: number, bearing: number): void {
+  const offset = screenOffset(origin, destination, zoom, bearing);
+  let x = CONFIG.width / 2 + offset.x, y = CONFIG.height / 2 + offset.y;
+  const outside = x < 10 || x > CONFIG.width - 10 || y < 10 || y > CONFIG.height - 10;
+  ctx.save();
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 6;
+  if (outside) {
+    const ratio = Math.max(Math.abs(offset.x) / (CONFIG.width / 2 - 12), Math.abs(offset.y) / (CONFIG.height / 2 - 12));
+    x = CONFIG.width / 2 + offset.x / ratio; y = CONFIG.height / 2 + offset.y / ratio;
+    if (x < 40 && y < 38) y = 40;
+    ctx.translate(x, y); ctx.rotate(Math.atan2(offset.y, offset.x));
+    ctx.beginPath(); ctx.moveTo(-8, -5); ctx.lineTo(3, 0); ctx.lineTo(-8, 5);
+    ctx.stroke(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  } else {
+    if (Math.hypot(offset.x, offset.y) < 22) {
+      const realX = x, realY = y;
+      x = CONFIG.width / 2 + 25; y = CONFIG.height / 2 - 20;
+      ctx.beginPath(); ctx.moveTo(realX, realY); ctx.lineTo(x, y); ctx.stroke();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.stroke();
+    }
+    if (x < 40 && y < 38) { x = 44; y = 40; }
+    ctx.translate(x, y); ctx.beginPath();
+    ctx.moveTo(0, 7); ctx.lineTo(-6, -2); ctx.lineTo(0, -8); ctx.lineTo(6, -2); ctx.closePath();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 5; ctx.stroke(); ctx.fillStyle = '#000'; ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  }
+  ctx.restore();
+}
+
 async function encode(element: HTMLCanvasElement): Promise<Uint8Array> {
   const blob = await new Promise<Blob>((resolve, reject) => element.toBlob(
     value => value ? resolve(value) : reject(new AppError('image', 'PNG画像を生成できません。')), 'image/png'));
@@ -76,21 +105,6 @@ async function frame(element: HTMLCanvasElement, kind: Frame['kind']): Promise<F
   return { bytes, preview: preview.element, kind, marker: { on: onImage, off: offImage } };
 }
 
-async function loadTile(blob: Blob, signal: AbortSignal): Promise<HTMLImageElement> {
-  const url = URL.createObjectURL(blob);
-  try {
-    return await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      const cleanup = () => { signal.removeEventListener('abort', abort); image.onload = null; image.onerror = null; };
-      const abort = () => { cleanup(); image.src = ''; reject(abortError()); };
-      if (signal.aborted) { reject(abortError()); return; }
-      signal.addEventListener('abort', abort, { once: true });
-      image.onload = () => { cleanup(); resolve(image); };
-      image.onerror = () => { cleanup(); reject(new AppError('map', '地図画像を読み込めません。')); };
-      image.src = url;
-    });
-  } finally { URL.revokeObjectURL(url); }
-}
 
 export class CanvasMapRenderer implements MapRenderer {
   constructor(private readonly tiles: TileClient) {}
@@ -110,7 +124,7 @@ export class CanvasMapRenderer implements MapRenderer {
     return frame(element, 'test');
   }
 
-  async map(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0): Promise<Frame> {
+  async map(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0, destination?: Destination): Promise<Frame> {
     const { element, context: ctx } = canvas();
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
     const extent = rotatedExtent(CONFIG.width, CONFIG.height, bearing);
@@ -125,7 +139,7 @@ export class CanvasMapRenderer implements MapRenderer {
     if (signal.aborted) localAbort.abort();
     try {
       await Promise.all(tiles.map(async tile => {
-        const image = await loadTile(await this.tiles.get(tile, localAbort.signal), localAbort.signal);
+        const image = await this.tiles.image(tile, localAbort.signal);
         if (localAbort.signal.aborted) throw abortError();
         ctx.drawImage(image, tile.left, tile.top, 256, 256);
       }));
@@ -138,6 +152,7 @@ export class CanvasMapRenderer implements MapRenderer {
         pixels.data[i + 3] = 255;
       }
       ctx.putImageData(pixels, 0, 0);
+      if (destination) destinationPin(ctx, fix, destination, zoom, bearing);
       marker(ctx, false);
       // Compass is fixed to the screen while its arrow indicates actual north.
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 36, 34);

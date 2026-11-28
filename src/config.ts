@@ -43,11 +43,15 @@ export const RANGE_DIAMETER_METERS: Readonly<Record<DistanceZoom, number>> = {
   '1km': 1_000, '5km': 5_000, '10km': 10_000, widest: WIDEST_DIAMETER_METERS,
 };
 export function zoomLabel(zoom: Zoom): string {
-  return typeof zoom === 'number' ? `${2 ** (zoom - CONFIG.zoom)}x` : zoom === 'widest' ? 'Widest' : zoom;
+  return zoom === 'overview' ? '全体' : typeof zoom === 'number' ? `${2 ** (zoom - CONFIG.zoom)}x` : zoom === 'widest' ? 'Widest' : zoom;
 }
-export function zoomChoices(zoom: Zoom): string {
-  const start = Math.max(0, Math.min(ZOOM_LEVELS.length - 5, ZOOM_LEVELS.indexOf(zoom) - 2));
-  return ZOOM_LEVELS.slice(start, start + 5).map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');
+export function zoomLevels(hasDestination: boolean): readonly Zoom[] {
+  return hasDestination ? ['overview', ...ZOOM_LEVELS] : ZOOM_LEVELS;
+}
+export function zoomChoices(zoom: Zoom, hasDestination = false): string {
+  const levels = zoomLevels(hasDestination);
+  const start = Math.max(0, Math.min(levels.length - 5, levels.indexOf(zoom) - 2));
+  return levels.slice(start, start + 5).map(level => `${level === zoom ? '>' : ' '} ${zoomLabel(level)}`).join('\n');
 }
 export function orientationLabel(orientation: Orientation): string {
   return orientation === 'north' ? 'N↑' : '進行方向↑';

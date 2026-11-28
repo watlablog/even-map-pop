@@ -2,19 +2,35 @@
   "package_id": "io.github.watlablog.mappop",
   "edition": "202601",
   "name": "MapPop",
-  "version": "0.3.2",
+  "version": "0.4.3",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "network",
-      "desc": "現在地周辺のOpenStreetMap地図タイルを取得してG2に表示します。",
-      "whitelist": ["https://tile.openstreetmap.org"]
+      "desc": "地図タイル・音声認識モデルを取得し、認識した検索語と付近の位置から場所を探します。",
+      "whitelist": [
+        "https://tile.openstreetmap.org",
+        "https://photon.komoot.io",
+        "https://huggingface.co",
+        "https://cas-bridge.xethub.hf.co",
+        "https://cdn-lfs.huggingface.co",
+        "https://cdn-lfs.hf.co",
+        "https://us.aws.cdn.hf.co",
+        "https://eu.aws.cdn.hf.co"
+      ]
     },
     {
       "name": "location",
       "desc": "iPhoneの現在地を取得し、歩行に合わせて地図を更新します。"
+    },
+    {
+      "name": "g2-microphone",
+      "desc": "音声で場所を検索するためにG2のマイクを使用します。音声は端末内で処理し、外部へ送信しません。"
     }
   ],
-  "supported_languages": ["ja", "en"]
+  "supported_languages": [
+    "ja",
+    "en"
+  ]
 }

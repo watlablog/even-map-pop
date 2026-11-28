@@ -1,18 +1,21 @@
 import {
   waitForEvenAppBridge, CreateStartUpPageContainer, RebuildPageContainer, ImageRawDataUpdate,
   TextContainerUpgrade, OsEventTypeList, StartUpPageCreateResult, ImageRawDataUpdateResult,
-  TextContainerProperty, ImageContainerProperty, MenuContainerProperty, MenuItemProperty,
+  TextContainerProperty, ImageContainerProperty, MenuContainerProperty, MenuItemProperty, DeviceConnectType,
 } from '@evenrealities/even_hub_sdk';
 import type { EvenAppBridge, EvenHubEvent } from '@evenrealities/even_hub_sdk';
 import { CONFIG, ZOOM_LEVELS, orientationLabel, zoomChoices } from './config';
 import { SerialQueue, withTimeout, abortError } from './async';
 import { AppError } from './types';
-import type { Connection, Display, Frame, Gesture, MarkerImage, MenuAction, Mode, Orientation, Zoom } from './types';
+import type { Connection, Destination, Display, Frame, Gesture, MarkerImage, MenuAction, Mode, Orientation, SearchPanel, Zoom } from './types';
 import brandPng from './assets/mappop-label.png?inline';
 import blankPng from './assets/mappop-label-off.png?inline';
 import creditPng from './assets/osm-credit.png?inline';
 import { CREDIT_PAGES } from './credits';
 import { validateImageContainers } from './display-validation';
+import { validDestination } from './places';
+import { deviceIdentity, resetDeviceIdentity } from './device';
+import { diagnostics } from './diagnostics';
 
 const bytes = (url: string) => Uint8Array.from(atob(url.split(',')[1]), value => value.charCodeAt(0));
 const BRAND_BYTES = bytes(brandPng);
@@ -51,6 +54,9 @@ export class GlassesDisplay implements Display {
   private connection: Connection = 'connecting';
   private mode: Mode = 'real';
   private textContents = new Map<number, string>();
+  private pendingStatus: string | null = null;
+  private statusTask: Promise<void> | null = null;
+  private connectionRevision = 0;
   private menuRevision = 0;
   private disposed = false;
   private visible = false;
@@ -60,6 +66,10 @@ export class GlassesDisplay implements Display {
   private creditsPage: number | null = null;
   private overlayOpen = false;
   private creditSent = false;
+  private destination: Destination | null = null;
+  private panel: SearchPanel | null = null;
+  private searchRevision = 0;
+  private searchPageReady = false;
 
   constructor(
     private readonly onConnection: (value: Connection) => void,
@@ -77,9 +87,23 @@ export class GlassesDisplay implements Display {
     const menuObject = new MenuContainerProperty({ menuItems: [
       new MenuItemProperty({ itemID: 1, itemName: `Up方向：${orientationLabel(this.orientation)}` }),
       new MenuItemProperty({ itemID: 2, itemName: 'Credits & Licenses' }),
+      new MenuItemProperty({ itemID: 3, itemName: '音声検索' }),
+      ...(this.destination ? [new MenuItemProperty({ itemID: 4, itemName: '目的地を解除' })] : []),
     ] });
     const events = new TextContainerProperty({ containerID: 1, containerName: 'events', xPosition: 0, yPosition: 0, width: 576, height: 288,
       content: ' ', isEventCapture: 1, zOrderIndex: 1, paddingLength: 0 });
+    if (this.panel) return {
+      menuObject, containerTotalNum: 6,
+      textObject: [events,
+        new TextContainerProperty({ containerID: 14, containerName: 'searchTitle', xPosition: 16, yPosition: 8, width: 544, height: 40,
+          content: this.panel.title || ' ', isEventCapture: 0, zOrderIndex: 2, paddingLength: 0 }),
+        ...[0, 1, 2].map(index => new TextContainerProperty({ containerID: 15 + index, containerName: `searchRow${index}`,
+          xPosition: 16, yPosition: 56 + index * 64, width: 544, height: 60, content: this.panel!.rows[index] || ' ',
+          isEventCapture: 0, zOrderIndex: 3 + index, paddingLength: 0 })),
+        new TextContainerProperty({ containerID: 18, containerName: 'searchFooter', xPosition: 16, yPosition: 252, width: 544, height: 32,
+          content: this.panel.footer || ' ', isEventCapture: 0, zOrderIndex: 6, paddingLength: 0 }),
+      ], imageObject: [],
+    };
     if (this.creditsPage !== null) return {
       menuObject, containerTotalNum: 4,
       textObject: [events,
@@ -124,9 +148,13 @@ export class GlassesDisplay implements Display {
   }
 
   async connect(): Promise<void> {
+    const connectionRevision = ++this.connectionRevision;
     this.disposed = false;
     this.visible = false;
     this.creditsPage = null;
+    this.panel = null;
+    this.searchPageReady = false;
+    this.searchRevision++;
     this.overlayOpen = false;
     this.creditSent = false;
     this.setConnection('connecting');
@@ -137,6 +165,7 @@ export class GlassesDisplay implements Display {
       }
       const bridge = await withTimeout(waitForEvenAppBridge(), CONFIG.bridgeTimeoutMs, 'Even Appとの接続がタイムアウトしました。');
       this.bridge = bridge;
+      resetDeviceIdentity(bridge);
       const layout = this.layout(false);
       validateImageContainers(layout.imageObject);
       if (!window.__mappopPageCreated) {
@@ -153,6 +182,18 @@ export class GlassesDisplay implements Display {
       this.textContents.clear();
       this.unsubscribers.splice(0).forEach(unsubscribe => unsubscribe());
       this.unsubscribers.push(bridge.onEvenHubEvent(event => this.handleEvent(event)));
+      void deviceIdentity(bridge).then(device => {
+        if (!device || this.disposed || this.bridge !== bridge || connectionRevision !== this.connectionRevision) return;
+        const off = bridge.onDeviceStatusChanged?.(status => {
+          if (status.sn !== device.sn || this.disposed) return;
+          if (status.connectType === DeviceConnectType.Disconnected || status.connectType === DeviceConnectType.ConnectionFailed) this.setConnection('error');
+          else if (status.connectType === DeviceConnectType.Connected && this.connection === 'error') {
+            this.setConnection('connected');
+            void this.setVisible(false).catch(() => this.setConnection('error'));
+          }
+        });
+        if (off) this.unsubscribers.push(off);
+      });
       this.setConnection('connected');
     } catch (error) {
       this.setConnection('error');
@@ -165,10 +206,12 @@ export class GlassesDisplay implements Display {
   async setVisible(visible: boolean): Promise<void> {
     this.visible = visible;
     this.creditsPage = null;
+    this.panel = null; this.searchRevision++;
     await this.rebuild();
   }
 
   private async rebuild(): Promise<void> {
+    this.pendingStatus = null;
     const revision = ++this.visibilityRevision;
     this.introRevision++;
     this.menuRevision++;
@@ -178,9 +221,11 @@ export class GlassesDisplay implements Display {
       if (!bridge) throw new AppError('connection', 'G2に接続されていません。開き直してください。');
       const layout = this.layout(this.visible);
       validateImageContainers(layout.imageObject);
+      this.searchPageReady = false;
       const rebuilt = await withTimeout(bridge.rebuildPageContainer(new RebuildPageContainer(layout)),
         CONFIG.bridgeTimeoutMs, 'G2の表示を切り替えられません。開き直してください。');
       if (!rebuilt) throw new AppError('image', 'G2の表示を切り替えられません。開き直してください。');
+      this.searchPageReady = revision === this.visibilityRevision && layout.textObject.some(text => text.containerID === 14);
       this.textContents.clear();
       this.creditSent = false;
     }));
@@ -189,7 +234,7 @@ export class GlassesDisplay implements Display {
   async setIntro(visible: boolean): Promise<void> {
     const revision = ++this.introRevision;
     await this.images.run(() => this.text.run(async () => {
-      const current = () => revision === this.introRevision && !this.visible && this.creditsPage === null && !this.overlayOpen && !this.disposed;
+      const current = () => revision === this.introRevision && !this.visible && this.creditsPage === null && !this.panel && !this.overlayOpen && !this.disposed;
       if (!current() || this.connection === 'preview') return;
       await this.nativeImage(8, 'brand', visible ? BRAND_BYTES : BLANK_BYTES, new AbortController().signal);
       if (!current()) return;
@@ -210,9 +255,36 @@ export class GlassesDisplay implements Display {
     await this.rebuild();
   }
 
+  setDestination(destination: Destination | null): void { this.destination = destination; }
+
+  async setSearch(panel: SearchPanel | null): Promise<void> {
+    if (panel && this.panel && panel.title === this.panel.title && panel.footer === this.panel.footer
+      && panel.rows.length === this.panel.rows.length && panel.rows.every((row, index) => row === this.panel!.rows[index])) return;
+    const wasSearch = this.panel !== null;
+    const revision = ++this.searchRevision;
+    this.panel = panel;
+    if (!panel || !wasSearch) { await this.rebuild(); return; }
+    // Page creation also waits for the image queue. Progress must take the
+    // same path, or it can reach native text IDs before they have been created.
+    await this.images.run(() => this.text.run(async () => {
+      if (revision !== this.searchRevision || this.disposed || !this.panel || this.overlayOpen || this.connection === 'preview') return;
+      if (!this.searchPageReady) throw new AppError('image', '検索画面を作成できません。2回タップで戻って再試行してください。');
+      const values = [[14, 'searchTitle', panel.title], ...[0, 1, 2].map(index => [15 + index, `searchRow${index}`, panel.rows[index] || ' ']), [18, 'searchFooter', panel.footer]] as const;
+      for (const [id, name, value] of values) {
+        if (revision !== this.searchRevision || !this.panel || this.overlayOpen) return;
+        const content = String(value || ' '), containerID = Number(id);
+        if (this.textContents.get(containerID) === content) continue;
+        const ok = await withTimeout(this.appBridge!.textContainerUpgrade(new TextContainerUpgrade({ containerID, containerName: String(name), content })),
+          CONFIG.bridgeTimeoutMs, '検索画面の更新がタイムアウトしました。');
+        if (!ok) throw new AppError('image', '検索画面を更新できません。');
+        this.textContents.set(containerID, content);
+      }
+    }));
+  }
+
   async send(frame: Frame, signal: AbortSignal, markerVisible = true): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
-      if (!this.visible || this.creditsPage !== null || this.overlayOpen) throw abortError();
+      if (!this.visible || this.creditsPage !== null || this.panel !== null || this.overlayOpen) throw abortError();
       if (this.connection === 'preview') return 'preview';
       if (frame.kind === 'map' && !this.creditSent) {
         await this.nativeImage(10, 'credit', CREDIT_BYTES, signal);
@@ -222,7 +294,7 @@ export class GlassesDisplay implements Display {
       await this.nativeImage(6, 'marker', frame.marker[markerVisible ? 'on' : 'off'].bytes, signal);
       await this.text.run(async () => {
         if (signal.aborted) throw abortError();
-        await this.upgrade(3, 'title', this.mode.startsWith('mock') ? 'MapPop · モック / MOCK'
+        await this.upgrade(3, 'title', this.destination ? this.destination.name.slice(0, 23) : this.mode.startsWith('mock') ? 'MapPop · モック / MOCK'
           : frame.kind === 'test' ? 'MapPop · TEST IMAGE' : `MapPop · ${orientationLabel(this.orientation)}`);
       }, signal);
       return 'success';
@@ -231,7 +303,7 @@ export class GlassesDisplay implements Display {
 
   async sendMarker(marker: MarkerImage, signal: AbortSignal): Promise<'success' | 'preview'> {
     return this.images.run(async () => {
-      if (!this.visible || this.creditsPage !== null || this.overlayOpen) throw abortError();
+      if (!this.visible || this.creditsPage !== null || this.panel !== null || this.overlayOpen) throw abortError();
       if (this.connection === 'preview') return 'preview';
       await this.nativeImage(6, 'marker', marker.bytes, signal);
       return 'success';
@@ -239,7 +311,7 @@ export class GlassesDisplay implements Display {
   }
 
   private async nativeImage(id: number, name: string, bytes: Uint8Array, signal: AbortSignal): Promise<void> {
-    if (signal.aborted || this.disposed || this.overlayOpen || this.creditsPage !== null || (!this.visible && id !== 8) || (this.visible && id === 8)) throw abortError();
+    if (signal.aborted || this.disposed || this.overlayOpen || this.creditsPage !== null || this.panel !== null || (!this.visible && id !== 8) || (this.visible && id === 8)) throw abortError();
     const bridge = this.appBridge;
     if (!bridge) throw new AppError('connection', 'G2に接続されていません。終了して開き直してください。');
     if (this.imageTimedOut) throw new AppError('image', '画像送信の応答がありません。G2で終了し、MapPopを開き直してください。');
@@ -253,25 +325,40 @@ export class GlassesDisplay implements Display {
       throw new AppError('image', `${error instanceof Error ? error.message : '画像送信失敗'} 終了して開き直してください。`);
     }
     if (signal.aborted) throw abortError();
+    if (result === ImageRawDataUpdateResult.success && id === 2) diagnostics.counts.mapSends++;
+    if (result === ImageRawDataUpdateResult.success && id === 6) diagnostics.counts.markerSends++;
     if (result !== ImageRawDataUpdateResult.success) throw new AppError('image', `G2画像送信: ${result}。非表示にして再表示してください。`);
   }
 
-  async setZoomMenu(zoom: Zoom | null): Promise<void> {
+  async setZoomMenu(zoom: Zoom | null, hasDestination = this.destination !== null): Promise<void> {
     const revision = ++this.menuRevision;
-    const content = zoom === null ? ' ' : zoomChoices(zoom);
+    const content = zoom === null ? ' ' : zoomChoices(zoom, hasDestination);
     await this.text.run(async () => {
-      if (revision !== this.menuRevision || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen) return;
+      if (revision !== this.menuRevision || this.disposed || !this.visible || this.creditsPage !== null || this.panel !== null || this.overlayOpen) return;
       await this.upgrade(7, 'zoomChoices', content);
     });
   }
 
   async status(content: string): Promise<void> {
-    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen) return;
-    await this.text.run(() => this.upgrade(4, 'status', content));
+    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.panel !== null || this.overlayOpen) return;
+    this.pendingStatus = content;
+    if (!this.statusTask) {
+      const task = this.text.run(async () => {
+        const latest = this.pendingStatus; this.pendingStatus = null;
+        if (latest !== null) await this.upgrade(4, 'status', latest);
+      });
+      this.statusTask = task;
+      void task.finally(() => {
+        if (this.statusTask !== task) return;
+        this.statusTask = null;
+        if (this.pendingStatus !== null) void this.status(this.pendingStatus).catch(() => undefined);
+      }).catch(() => undefined);
+    }
+    await this.statusTask;
   }
 
   private async upgrade(id: number, name: string, content: string): Promise<void> {
-    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.overlayOpen || this.textContents.get(id) === content) return;
+    if (!this.appBridge || this.disposed || !this.visible || this.creditsPage !== null || this.panel !== null || this.overlayOpen || this.textContents.get(id) === content) return;
     const upgraded = await withTimeout(this.bridge!.textContainerUpgrade(new TextContainerUpgrade({
       containerID: id, containerName: name, content,
     })), CONFIG.bridgeTimeoutMs, 'G2の状態表示を更新できません。');
@@ -288,6 +375,7 @@ export class GlassesDisplay implements Display {
   }
 
   async saveZoom(zoom: Zoom): Promise<void> {
+    if (zoom === 'overview') return;
     const value = typeof zoom === 'number' ? `zoom:${zoom}` : zoom;
     await this.storage.run(async () => {
       if (this.appBridge) {
@@ -314,6 +402,23 @@ export class GlassesDisplay implements Display {
     });
   }
 
+  async restoreDestination(): Promise<Destination | null> {
+    const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.destination'), CONFIG.bridgeTimeoutMs, '目的地を読み込めません。')
+      : localStorage.getItem('mappop.destination');
+    try { const destination: unknown = JSON.parse(value ?? 'null'); return validDestination(destination) ? destination : null; }
+    catch { return null; }
+  }
+
+  async saveDestination(destination: Destination | null): Promise<void> {
+    const value = JSON.stringify(destination);
+    await this.storage.run(async () => {
+      if (this.appBridge) {
+        const ok = await withTimeout(this.appBridge.setLocalStorage('mappop.destination', value), CONFIG.bridgeTimeoutMs, '目的地を保存できません。');
+        if (!ok) throw new Error('目的地を保存できません。');
+      } else localStorage.setItem('mappop.destination', value);
+    });
+  }
+
   async requestExit(): Promise<void> {
     if (this.appBridge) await this.appBridge.shutDownPageContainer(1);
   }
@@ -327,15 +432,18 @@ export class GlassesDisplay implements Display {
       const id = event.menuItemClickEvent.itemID;
       if (id === 1) this.onMenuAction('orientation');
       else if (id === 2) this.onMenuAction('credits');
+      else if (id === 3) this.onMenuAction('voice-search');
+      else if (id === 4) this.onMenuAction('clear-destination');
       return;
     }
-    if (this.overlayOpen) return;
+    if (this.overlayOpen || event.audioEvent) return;
     const gesture = gestureFromEvent(event);
     if (gesture) this.onGesture(gesture);
   }
 
   dispose(): void {
     this.disposed = true;
+    this.searchRevision++;
     this.introRevision++;
     this.visibilityRevision++;
     this.menuRevision++;
