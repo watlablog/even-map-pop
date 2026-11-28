@@ -9,6 +9,7 @@ import { TILE_PROVIDER } from './config';
 import { G2AudioCapture } from './audio';
 import { PhotonSearchProvider } from './places';
 import { WorkerSpeechRecognizer } from './speech';
+import { RoadTileDecoder } from './road-decoder';
 import type { SpeechModel } from './speech';
 import type { Mode } from './types';
 
@@ -36,9 +37,10 @@ let recognizer = new WorkerSpeechRecognizer(speechModel);
 let unsubscribeSpeech = recognizer.observeProgress(value => ui.speechProgress(value));
 const audio = new G2AudioCapture(() => display.appBridge);
 const store = new PersistentTileStore(message => controller.notice(message));
+const roadDecoder = new RoadTileDecoder();
 controller = new MapPopController({
   display,
-  renderer: new CanvasMapRenderer(new TileClient(TILE_PROVIDER, store)),
+  renderer: new CanvasMapRenderer(new TileClient(TILE_PROVIDER, store, undefined, undefined, roadDecoder.decode)),
   sourceFor: mode => mode === 'real' ? new RealLocationSource(display.appBridge) : new MockLocationSource(mode === 'mock-walk'),
   onChange: state => { display.setMode(state.mode); ui.render(state); },
   onFrame: (frame, mode, zoom) => {
@@ -110,7 +112,7 @@ const visibility = () => {
 document.addEventListener('visibilitychange', visibility);
 const pageshow = (event: PageTransitionEvent) => { if (event.persisted) void resume(); };
 window.addEventListener('pageshow', pageshow);
-const cleanup = () => { preparing?.abort(); controller.dispose(); display.dispose(); };
+const cleanup = () => { preparing?.abort(); controller.dispose(); roadDecoder.dispose(); display.dispose(); };
 const pagehide = (event: PageTransitionEvent) => { if (!event.persisted) cleanup(); };
 window.addEventListener('pagehide', pagehide);
 window.addEventListener('beforeunload', cleanup);

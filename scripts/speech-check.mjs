@@ -4,6 +4,7 @@ import { chromium, expect } from '@playwright/test';
 import { preview } from 'vite';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { gridTile, MVT_TYPE } from './lib/mvt-fixture.mjs';
 const server = await preview({ preview: { host: '127.0.0.1', port: 5176, strictPort: true } });
 const model = process.env.MAPPOP_SPEECH_MODEL === 'tiny' ? 'tiny' : 'base';
 let context;
@@ -40,13 +41,7 @@ try {
     geometry: { type: 'Point', coordinates: [139.7678, 35.6818] },
   }] } }));
   await page.goto('http://127.0.0.1:5176/?mode=mock-static');
-  const tile = await page.evaluate(() => {
-    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
-    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#f2efe9'; ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(0, 100); ctx.lineTo(256, 100); ctx.stroke();
-    return canvas.toDataURL().split(',')[1];
-  });
-  await page.route('https://tile.openstreetmap.org/**', route => route.fulfill({ contentType: 'image/png', body: Buffer.from(tile, 'base64') }));
+  await page.route('https://vector.openstreetmap.org/**', route => route.fulfill({ contentType: MVT_TYPE, body: Buffer.from(gridTile()) }));
   await page.click('#speech-prepare');
   await expect(page.locator('#speech-ready')).toContainText('準備済み', { timeout: 600000 });
   console.log(`Prepared ${model}; testing a generated Japanese clip through the G2 audio adapter.`);

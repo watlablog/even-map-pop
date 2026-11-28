@@ -1,6 +1,7 @@
 import { chromium, expect } from '@playwright/test';
 import { preview } from 'vite';
 import { mkdir } from 'node:fs/promises';
+import { gridTile, MVT_TYPE } from './lib/mvt-fixture.mjs';
 
 const server = await preview({ preview: { host: '127.0.0.1', port: 5175, strictPort: true } });
 let browser;
@@ -13,11 +14,11 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   let requests = 0;
   let referer = '';
-  let fixture;
-  await context.route('https://tile.openstreetmap.org/**', async route => {
+  const fixture = Buffer.from(gridTile());
+  await context.route('https://vector.openstreetmap.org/**', async route => {
     requests++;
     referer = route.request().headers().referer;
-    await route.fulfill({ status: 200, contentType: 'image/png',
+    await route.fulfill({ status: 200, contentType: MVT_TYPE,
       headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture });
   });
   await page.goto('http://127.0.0.1:5175/');
@@ -38,13 +39,6 @@ try {
 
   // A local synthetic road tile keeps regression checks deterministic and avoids
   // automated repeated requests against the community tile service.
-  fixture = Buffer.from(await page.evaluate(() => {
-    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
-    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#f2efe9'; ctx.fillRect(0, 0, 256, 256);
-    ctx.strokeStyle = '#fff'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(0, 120); ctx.lineTo(256, 120);
-    ctx.moveTo(100, 0); ctx.lineTo(100, 256); ctx.stroke();
-    return canvas.toDataURL('image/png').split(',')[1];
-  }), 'base64');
   await page.selectOption('#mode', 'mock-static');
   await page.click('#start');
   await expect(page.locator('#map-preview')).toHaveAttribute('data-frame-mode', 'mock-static')
@@ -133,7 +127,7 @@ try {
   const failingContext = await browser.newContext();
   const failing = await failingContext.newPage();
   failing.on('pageerror', error => errors.push(error.message));
-  await failingContext.route('https://tile.openstreetmap.org/**', route => route.fulfill({
+  await failingContext.route('https://vector.openstreetmap.org/**', route => route.fulfill({
     status: 503, headers: { 'access-control-allow-origin': '*' }, body: 'Unavailable',
   }));
   await failing.goto('http://127.0.0.1:5175/');
@@ -148,8 +142,8 @@ try {
   // Simulated SDK host: verifies production startup/input wiring without GPS
   // hardware. This is explicitly test data, not evidence of real iPhone fixes.
   const hostedContext = await browser.newContext();
-  await hostedContext.route('https://tile.openstreetmap.org/**', route => route.fulfill({
-    status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
+  await hostedContext.route('https://vector.openstreetmap.org/**', route => route.fulfill({
+    status: 200, contentType: MVT_TYPE, headers: { 'access-control-allow-origin': '*', 'cache-control': 'max-age=604800' }, body: fixture,
   }));
   await hostedContext.addInitScript(() => {
     const positions = new Set();
@@ -253,6 +247,8 @@ try {
   });
   await expect(hosted.locator('.credits-preview')).toContainText('OpenStreetMap');
   for (let i = 0; i < 3; i++) await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
+  await expect(hosted.locator('.credits-preview')).toContainText('@mapbox/vector-tile');
+  await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
   await expect(hosted.locator('.credits-preview')).toContainText('Even Hub SDK');
   await hosted.screenshot({ path: 'artifacts/browser-credits.png', fullPage: true });
   expect(await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length)).toBe(framesBeforeCredits);

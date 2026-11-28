@@ -6,15 +6,17 @@ export interface TileProviderConfig {
   attribution: string;
   copyrightUrl: string;
   fallbackTtlMs: number;
+  maxZoom: number;
 }
 
 // Changing providers also requires updating app.json's network whitelist and repacking.
 export const TILE_PROVIDER: TileProviderConfig = {
-  id: 'osm-standard',
-  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  id: 'osm-shortbread-v1',
+  urlTemplate: 'https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt',
   attribution: '© OpenStreetMap',
   copyrightUrl: 'https://www.openstreetmap.org/copyright',
   fallbackTtlMs: 7 * 24 * 60 * 60 * 1000,
+  maxZoom: 14,
 };
 
 export const CONFIG = {

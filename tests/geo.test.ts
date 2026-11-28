@@ -129,3 +129,21 @@ it('fits near and distant destinations with padding in either orientation and ac
   expect(distanceLabel(4)).toBe('直線 10m未満'); expect(distanceLabel(424)).toBe('直線 約420m');
   expect(distanceLabel(1234)).toBe('直線 約1.2km');
 });
+
+it('overzooms vector geometry without requesting beyond z14 or changing the displayed scale', async () => {
+  const { visibleVectorTiles } = await import('../src/geo');
+  for (const zoom of [7, 10, 11, 14, 15, 16, 17, 18, 19]) {
+    for (const bearing of [0, 45, 90]) {
+      const extent = rotatedExtent(288, 144, bearing);
+      for (const origin of [MOCK_ORIGIN, { latitude: 35, longitude: 180 }, { latitude: 85, longitude: -180 }]) {
+        const tiles = visibleVectorTiles(origin, zoom, extent.width, extent.height);
+        expect(tiles.every(tile => tile.z === Math.min(zoom, 14))).toBe(true);
+        expect(tiles.every(tile => tile.size === 256 * 2 ** Math.max(0, zoom - 14))).toBe(true);
+        const keys = tiles.map(tile => `${tile.z}/${tile.x}/${tile.y}`); expect(new Set(keys).size).toBe(keys.length);
+        expect(tiles.every(tile => tile.left < extent.width && tile.left + tile.size > 0)).toBe(true);
+        expect(tiles.every(tile => tile.top < extent.height && tile.top + tile.size > 0)).toBe(true);
+        expect(tiles.some(tile => tile.left <= extent.width / 2 && tile.left + tile.size >= extent.width / 2)).toBe(true);
+      }
+    }
+  }
+});

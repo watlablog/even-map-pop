@@ -21,6 +21,13 @@ export function worldPixel(fix: Fix, zoom: number): { x: number; y: number } {
 
 export interface VisibleTile { z: number; x: number; y: number; left: number; top: number }
 
+// Placement remains in display pixels; requests stop at the source's max zoom.
+export function visibleVectorTiles(fix: Fix, zoom: number, width: number, height: number, maxZoom = 14): (VisibleTile & { size: number })[] {
+  const sourceZoom = Math.min(zoom, maxZoom), scale = 2 ** (zoom - sourceZoom);
+  return visibleTiles(fix, sourceZoom, width / scale, height / scale)
+    .map(tile => ({ ...tile, left: tile.left * scale, top: tile.top * scale, size: TILE_SIZE * scale }));
+}
+
 export function visibleTiles(fix: Fix, zoom: number, width: number, height: number): VisibleTile[] {
   const center = worldPixel(fix, zoom);
   const left = center.x - width / 2;

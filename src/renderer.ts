@@ -1,30 +1,18 @@
-import { CONFIG } from './config';
-import { rotatedExtent, screenOffset, visibleTiles } from './geo';
+import { CONFIG, TILE_PROVIDER } from './config';
+import { rotatedExtent, screenOffset, visibleVectorTiles } from './geo';
 import { abortError } from './async';
 import { AppError } from './types';
 import type { Destination, Fix, Frame, MapRenderer, MarkerImage } from './types';
 import type { TileClient } from './tiles';
-
-// OSM Standard has white road surfaces on off-white land. Inverting luminance
-// alone would turn those roads black and emphasize buildings instead. Keep
-// road surfaces bright, dark label/rail ink secondary, and suppress land fills.
-export function mapBrightness(red: number, green: number, blue: number): number {
-  const low = Math.min(red, green, blue);
-  const high = Math.max(red, green, blue);
-  const luminance = red * 0.2126 + green * 0.7152 + blue * 0.0722;
-  let value = 0;
-  if (low >= 248 && high - low < 8) value = 204;
-  else if (red > 235 && green > 130 && green < 238 && blue < 220 && red - blue > 40) value = 221;
-  else if (luminance < 90) value = 102;
-  else if (luminance < 145 && high - low < 35) value = 68;
-  return value;
-}
+import { ROAD_STYLES } from './roads';
+import type { RoadTile } from './roads';
+import { diagnostics } from './diagnostics';
 
 function canvas(): { element: HTMLCanvasElement; context: CanvasRenderingContext2D } {
   const element = document.createElement('canvas');
   element.width = CONFIG.width;
   element.height = CONFIG.height;
-  const context = element.getContext('2d', { willReadFrequently: true });
+  const context = element.getContext('2d');
   if (!context) throw new AppError('map', '画像を描画するCanvasを利用できません。');
   return { element, context };
 }
@@ -106,8 +94,36 @@ async function frame(element: HTMLCanvasElement, kind: Frame['kind']): Promise<F
 }
 
 
+export function drawRoads(ctx: CanvasRenderingContext2D,
+  tiles: { tile: { left: number; top: number; size: number }; roads: RoadTile }[], zoom: number, width: number, height: number): void {
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  // Tunnels first and bridges last across ALL tiles, independent of fetch order.
+  for (const level of [-1, 0, 1]) for (const { tile, roads } of tiles) {
+    const scale = tile.size / roads.extent;
+    ctx.save(); ctx.beginPath();
+    // Slightly overlap adjacent clip regions to avoid dark antialiasing seams.
+    ctx.rect(tile.left - 0.5, tile.top - 0.5, tile.size + 1, tile.size + 1); ctx.clip();
+    for (const road of roads.roads) {
+      if (zoom < road.minZoom || (road.bridge ? 1 : road.tunnel ? -1 : 0) !== level) continue;
+      const [minX, minY, maxX, maxY] = road.bounds;
+      if (tile.left + maxX * scale < -5 || tile.left + minX * scale > width + 5
+        || tile.top + maxY * scale < -5 || tile.top + minY * scale > height + 5) continue;
+      const style = ROAD_STYLES[road.class];
+      ctx.setLineDash(road.tunnel ? [4, 3] : []);
+      ctx.beginPath();
+      for (const path of road.paths) {
+        ctx.moveTo(tile.left + path[0] * scale, tile.top + path[1] * scale);
+        for (let index = 2; index < path.length; index += 2) ctx.lineTo(tile.left + path[index] * scale, tile.top + path[index + 1] * scale);
+      }
+      if (road.bridge) { ctx.strokeStyle = '#000'; ctx.lineWidth = style.width + 3; ctx.stroke(); }
+      ctx.strokeStyle = style.color; ctx.lineWidth = style.width; ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 export class CanvasMapRenderer implements MapRenderer {
-  constructor(private readonly tiles: TileClient) {}
+  constructor(private readonly tiles: Pick<TileClient, 'roads'>) {}
 
   async testImage(): Promise<Frame> {
     const { element, context: ctx } = canvas();
@@ -126,9 +142,9 @@ export class CanvasMapRenderer implements MapRenderer {
 
   async map(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0, destination?: Destination): Promise<Frame> {
     const { element, context: ctx } = canvas();
-    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
     const extent = rotatedExtent(CONFIG.width, CONFIG.height, bearing);
-    const tiles = visibleTiles(fix, zoom, extent.width, extent.height);
+    const tiles = visibleVectorTiles(fix, zoom, extent.width, extent.height, TILE_PROVIDER.maxZoom);
     ctx.save();
     ctx.translate(CONFIG.width / 2, CONFIG.height / 2);
     ctx.rotate(-bearing * Math.PI / 180);
@@ -138,20 +154,12 @@ export class CanvasMapRenderer implements MapRenderer {
     signal.addEventListener('abort', abort, { once: true });
     if (signal.aborted) localAbort.abort();
     try {
-      await Promise.all(tiles.map(async tile => {
-        const image = await this.tiles.image(tile, localAbort.signal);
-        if (localAbort.signal.aborted) throw abortError();
-        ctx.drawImage(image, tile.left, tile.top, 256, 256);
-      }));
+      const loaded = await Promise.all(tiles.map(async tile => ({ tile, roads: await this.tiles.roads(tile, localAbort.signal) })));
+      if (localAbort.signal.aborted) throw abortError();
+      const started = performance.now();
+      drawRoads(ctx, loaded, zoom, extent.width, extent.height);
       ctx.restore();
       if (signal.aborted) throw abortError();
-      const pixels = ctx.getImageData(0, 0, CONFIG.width, CONFIG.height);
-      for (let i = 0; i < pixels.data.length; i += 4) {
-        const value = mapBrightness(pixels.data[i], pixels.data[i + 1], pixels.data[i + 2]);
-        pixels.data[i] = value; pixels.data[i + 1] = value; pixels.data[i + 2] = value;
-        pixels.data[i + 3] = 255;
-      }
-      ctx.putImageData(pixels, 0, 0);
       if (destination) destinationPin(ctx, fix, destination, zoom, bearing);
       marker(ctx, false);
       // Compass is fixed to the screen while its arrow indicates actual north.
@@ -160,7 +168,10 @@ export class CanvasMapRenderer implements MapRenderer {
       ctx.save(); ctx.translate(23, 19); ctx.rotate(-bearing * Math.PI / 180);
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath();
       ctx.moveTo(0, 10); ctx.lineTo(0, -10); ctx.moveTo(-4, -5); ctx.lineTo(0, -10); ctx.lineTo(4, -5); ctx.stroke(); ctx.restore();
-      return await frame(element, 'map');
+      const result = await frame(element, 'map');
+      diagnostics.map.drawMs = Math.round(performance.now() - started);
+      diagnostics.map.sourceZoom = Math.min(zoom, TILE_PROVIDER.maxZoom);
+      return result;
     } catch (error) {
       localAbort.abort();
       if (signal.aborted) throw abortError();

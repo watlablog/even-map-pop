@@ -4,6 +4,9 @@ import jinjaLicense from '../node_modules/@huggingface/jinja/LICENSE?raw';
 import tokenizerLicense from '../node_modules/@huggingface/tokenizers/LICENSE?raw';
 import ortLicense from './assets/onnxruntime-LICENSE.txt?raw';
 import whisperLicense from './assets/whisper-LICENSE.txt?raw';
+import vectorTileLicense from '../node_modules/@mapbox/vector-tile/LICENSE.txt?raw';
+import pbfLicense from '../node_modules/pbf/LICENSE?raw';
+import pointLicense from '../node_modules/@mapbox/point-geometry/LICENSE?raw';
 
 // Installed JS package notices and upstream notices for the runtime/model.
 function pages(text: string): string[] {
@@ -23,10 +26,14 @@ export const CREDIT_PAGES = [
   'Map data: © OpenStreetMap contributors\nOpen Database License (ODbL)\nwww.openstreetmap.org/copyright\n\nFull links and notices are also available\non the companion screen.',
   'Place search: Photon by komoot\nApache-2.0 (service software)\nOSM search data: ODbL\nphoton.komoot.io\n\nVoice: Whisper (OpenAI)\nMIT; ONNX conversion: Apache-2.0',
   'Local recognition runtime:\nTransformers.js 4.3.2: Apache-2.0\nHugging Face Jinja: MIT\nHugging Face Tokenizers: Apache-2.0\nONNX Runtime Web: MIT\nFull notices and upstream links are\navailable on the companion screen.',
+  'Road geometry: OSM Shortbread vector tiles\n@mapbox/vector-tile 3.0.0: BSD-3-Clause\npbf 5.2.1: BSD-3-Clause\n@mapbox/point-geometry: ISC\nFull notices are on the companion screen.',
   ...pages(`Even Hub SDK 0.0.16\n${sdkLicense}`),
 ];
 export const SDK_LICENSE = sdkLicense;
 export const LEGAL_NOTICES = [
+  '@mapbox/vector-tile 3.0.0\nhttps://github.com/mapbox/vector-tile-js\n' + vectorTileLicense,
+  'pbf 5.2.1\nhttps://github.com/mapbox/pbf\n' + pbfLicense,
+  '@mapbox/point-geometry\n' + pointLicense,
   'Transformers.js 4.3.2\nhttps://github.com/huggingface/transformers.js\n' + transformersLicense,
   'Hugging Face Jinja\n' + jinjaLicense,
   'Hugging Face Tokenizers\n' + tokenizerLicense,

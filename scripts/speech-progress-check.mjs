@@ -15,7 +15,10 @@ try {
       postMessage(message) { window.__loadingTest.active = { worker: this, id: message.id }; }
       terminate() { this.terminated = true; }
     }
-    window.Worker = ModelWorker;
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url, options) { if (options?.name !== 'mappop-roads') return new ModelWorker(); super(url, options); }
+    };
     let committedText = new Set();
     const commit = layout => { committedText = new Set((layout.textObject ?? []).map(text => text.containerID)); };
     const bridge = {

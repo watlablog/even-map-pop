@@ -2,6 +2,7 @@
 import { chromium, expect } from '@playwright/test';
 import { preview } from 'vite';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { gridTile, MVT_TYPE } from './lib/mvt-fixture.mjs';
 const server = await preview({ preview: { host: '127.0.0.1', port: 5178, strictPort: true } });
 let browser;
 try {
@@ -19,7 +20,10 @@ try {
         queueMicrotask(() => { if (!this.terminated) this.onmessage?.({ data: { id: message.id, type: message.type === 'load' ? 'ready' : 'result', text: '近くのカフェ' } }); }); }
       terminate() { this.terminated = true; }
     }
-    window.Worker = ModelWorker;
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url, options) { if (options?.name !== 'mappop-roads') return new ModelWorker(); super(url, options); }
+    };
     let committedText = new Set();
     const commit = layout => { committedText = new Set((layout.textObject ?? []).map(text => text.containerID)); };
     const bridge = {
@@ -45,12 +49,7 @@ try {
   }] } }); });
   await page.clock.install();
   await page.goto('http://127.0.0.1:5178/');
-  const png = await page.evaluate(() => {
-    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
-    const context = canvas.getContext('2d'); context.fillStyle = '#f2efe9'; context.fillRect(0, 0, 256, 256);
-    context.fillStyle = '#fff'; context.fillRect(0, 100, 256, 6); return canvas.toDataURL().split(',')[1];
-  });
-  await page.route('https://tile.openstreetmap.org/**', route => { tileRequests++; return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64'), headers: { 'Cache-Control': 'max-age=604800' } }); });
+  await page.route('https://vector.openstreetmap.org/**', route => { tileRequests++; return route.fulfill({ contentType: MVT_TYPE, body: Buffer.from(gridTile()), headers: { 'Cache-Control': 'max-age=604800' } }); });
   await expect(page.locator('#connection')).toHaveText('Even App 接続済み');
   const tap = () => page.evaluate(() => window.__locationTest.emit({ textEvent: {} }));
   const cancel = () => page.evaluate(() => window.__locationTest.emit({ textEvent: { eventType: 3 } }));

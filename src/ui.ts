@@ -78,7 +78,7 @@ export class CompanionUI {
           <div id="notices" class="notices" aria-live="polite"></div>
         </section>
         <details class="licenses"><summary>測位・通信の詳細</summary><pre id="runtime-diagnostics"></pre></details>
-        <details class="licenses"><summary>Credits & Licenses</summary><p>Map data: © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap copyright / ODbL</a></p><p>Even Hub SDK 0.0.16 · MIT License</p><pre id="sdk-license"></pre><p>音声認識・実行ライブラリのライセンス</p><pre id="thirdparty-license"></pre><a href="https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt" target="_blank" rel="noopener noreferrer">ONNX Runtime upstream third-party notices</a></details>
+        <details class="licenses"><summary>Credits & Licenses</summary><p>Map data: © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap copyright / ODbL</a></p><p>Even Hub SDK 0.0.16 · MIT License</p><pre id="sdk-license"></pre><p>地図・音声認識・実行ライブラリのライセンス</p><pre id="thirdparty-license"></pre><a href="https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt" target="_blank" rel="noopener noreferrer">ONNX Runtime upstream third-party notices</a></details>
         <footer><span>MapPop <span class="muted">/ Even G2 + iPhone</span></span><span>立ち止まって、表示を確認。</span></footer>
       </main>`;
     this.text('sdk-license', SDK_LICENSE);
@@ -224,6 +224,8 @@ export class CompanionUI {
       `最終受信：${time(state.lastReceivedAt)}`,
       `測位時刻：${state.fix?.timestamp === undefined ? '不明' : `${time(state.fix.timestamp)}（${Math.max(0, Math.floor((Date.now() - state.fix.timestamp) / 1000))}秒前）`}`,
       `精度：${state.fix?.accuracy === undefined ? '不明' : `±${state.fix.accuracy}m`}`,
+      `道路地図：配信z${diagnostics.map.sourceZoom} · 解析 ${diagnostics.map.decodeMs}ms · 描画/PNG ${diagnostics.map.drawMs}ms`,
+      `地図キャッシュ：取得 ${(diagnostics.map.rawCacheBytes / 1048576).toFixed(1)}MiB / 32 · 道路 ${(diagnostics.map.decodedCacheBytes / 1048576).toFixed(1)}MiB / 16`,
       ...Object.entries(diagnostics.counts).map(([key, value]) => `${key}: ${value}`),
     ].join('\n'));
   }
