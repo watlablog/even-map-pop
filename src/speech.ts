@@ -3,7 +3,9 @@ import { initialSpeechLoad, speechTotals } from './speech-progress';
 import type { SpeechLoadUpdate, SpeechProgress } from './speech-progress';
 export type { SpeechProgress } from './speech-progress';
 
-export type SpeechModel = 'base' | 'tiny';
+export type SpeechModel = 'small' | 'base' | 'tiny';
+export const isSpeechModel = (value: unknown): value is SpeechModel => value === 'small' || value === 'base' || value === 'tiny';
+export const SPEECH_MODEL_BYTES = { small: '約250MB', base: '約100MB', tiny: '約40MB' } as const;
 export interface SpeechRecognizer {
   prepare(signal: AbortSignal, progress: (value: SpeechProgress) => void): Promise<void>;
   transcribe(audio: Float32Array, signal: AbortSignal): Promise<string>;

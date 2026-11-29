@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bearingDegrees, distanceLabel, distanceMeters, overviewZoom, screenOffset, reliableMovement, resolveZoom, rotatedExtent, shouldUpdate, validFix, visibleTiles, worldPixel } from '../src/geo';
+import { bearingDegrees, distanceLabel, distanceMeters, overviewZoom, screenOffset, resolveZoom, rotatedExtent, validFix, visibleTiles, worldPixel } from '../src/geo';
 import { MOCK_ORIGIN, RANGE_DIAMETER_METERS, WIDEST_DIAMETER_METERS, ZOOM_LEVELS, zoomChoices, zoomLabel } from '../src/config';
 
 describe('map projection and update thresholds', () => {
@@ -26,13 +26,9 @@ describe('map projection and update thresholds', () => {
     expect(tiles.length).toBeLessThanOrEqual(6);
     expect(new Set(tiles.map(tile => `${tile.x}/${tile.y}`)).size).toBe(tiles.length);
   });
-  it('measures meters and requires both time and distance after the first fix', () => {
+  it('measures displacement in meters', () => {
     const moved = { ...MOCK_ORIGIN, latitude: MOCK_ORIGIN.latitude + 0.0001 };
     expect(distanceMeters(MOCK_ORIGIN, moved)).toBeCloseTo(11.1195, 3);
-    expect(shouldUpdate(MOCK_ORIGIN, null, 0, 10, 5000)).toBe(true);
-    expect(shouldUpdate(moved, MOCK_ORIGIN, 4999, 10, 5000)).toBe(false);
-    expect(shouldUpdate(MOCK_ORIGIN, MOCK_ORIGIN, 5000, 10, 5000)).toBe(false);
-    expect(shouldUpdate(moved, MOCK_ORIGIN, 5000, 10, 5000)).toBe(true);
   });
   it('rejects out-of-range or non-finite location data', () => {
     expect(validFix({ latitude: NaN, longitude: 0 })).toBe(false);
@@ -49,16 +45,6 @@ describe('travel bearing and widest extent', () => {
     expect(bearingDegrees(origin, { latitude: -1, longitude: 0 })).toBeCloseTo(180);
     expect(bearingDegrees(origin, { latitude: 0, longitude: -1 })).toBeCloseTo(270);
     expect(bearingDegrees({ latitude: 0, longitude: 179.999 }, { latitude: 0, longitude: -179.999 })).toBeCloseTo(90);
-  });
-
-  it('requires both the minimum movement and the sum of position uncertainties', () => {
-    const origin = { ...MOCK_ORIGIN, accuracy: 5 };
-    const moved = (meters: number, accuracy?: number) => ({ ...origin, latitude: origin.latitude + meters / 111195, accuracy });
-    expect(reliableMovement(origin, moved(9, 1))).toBe(false);
-    expect(reliableMovement(origin, moved(11, 5))).toBe(true);
-    expect(reliableMovement(origin, moved(20, 30))).toBe(false);
-    expect(reliableMovement({ ...origin, accuracy: undefined }, moved(19))).toBe(false);
-    expect(reliableMovement({ ...origin, accuracy: NaN }, moved(21, -1))).toBe(true);
   });
 
   it('fits the 100 km circle including margin at Japanese latitudes using the closest integer zoom', () => {

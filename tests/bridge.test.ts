@@ -19,7 +19,7 @@ function setup() {
     updateImageRawData: vi.fn<() => Promise<string>>().mockResolvedValue('success'),
     textContainerUpgrade: vi.fn(async (text: { containerID: number; content?: string }) => committedText.has(text.containerID)),
     onEvenHubEvent: vi.fn((_callback: (event: import('@evenrealities/even_hub_sdk').EvenHubEvent) => void) => vi.fn()),
-    getLocalStorage: vi.fn(async () => '18'),
+    getLocalStorage: vi.fn<(_key: string) => Promise<string | null>>(async () => '18'),
     setLocalStorage: vi.fn(async () => true),
   };
   ready.mockResolvedValue(native);
@@ -331,4 +331,34 @@ it('rejects progress after a failed search rebuild without writing missing nativ
   await display.setSearch({ title: '再試行', rows: [], footer: '取消' });
   await display.setSearch({ title: '再試行', rows: ['1秒経過'], footer: '取消' });
   expect(native.textContainerUpgrade).toHaveBeenCalledWith(expect.objectContaining({ containerID: 15, content: '1秒経過' }));
+});
+
+it('keeps an explicit SDK model preference without re-saving or starting recognition', async () => {
+  const { native, display } = setup(); await display.connect();
+  native.getLocalStorage.mockResolvedValue('tiny'); native.setLocalStorage.mockClear();
+  expect(await display.restoreSpeechModel()).toBe('tiny');
+  expect(native.setLocalStorage).not.toHaveBeenCalled();
+});
+it('migrates an existing browser model selection into native storage', async () => {
+  const { native, display } = setup(); await display.connect();
+  native.getLocalStorage.mockResolvedValue(null);
+  vi.stubGlobal('localStorage', { getItem: () => 'base' });
+  expect(await display.restoreSpeechModel()).toBe('base');
+  expect(native.setLocalStorage).toHaveBeenCalledWith('mappop.speech-model', 'base');
+});
+it('defaults a new installation to Small and an installation with existing settings to Base', async () => {
+  const { native, display } = setup(); await display.connect();
+  native.getLocalStorage.mockResolvedValue(null);
+  expect(await display.restoreSpeechModel()).toBe('small');
+  native.getLocalStorage.mockResolvedValueOnce('18'); await display.restoreZoom();
+  expect(await display.restoreSpeechModel()).toBe('base');
+});
+it('preserves an older default Base installation even when it only has cached model files', async () => {
+  const { native, display } = setup(); await display.connect();
+  native.getLocalStorage.mockResolvedValue(null);
+  const keys = vi.fn(async () => [new Request('https://huggingface.co/onnx-community/whisper-base/resolve/pinned/config.json')]);
+  vi.stubGlobal('caches', { keys: async () => ['transformers-cache'], open: async () => ({ keys }) });
+  expect(await display.restoreSpeechModel()).toBe('base');
+  expect(keys).toHaveBeenCalledTimes(1);
+  expect(native.setLocalStorage).toHaveBeenCalledWith('mappop.speech-model', 'base');
 });

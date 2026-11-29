@@ -15,3 +15,10 @@ it('uses measured age as well as receipt age, while allowing a timestamp-less ne
   expect(freshFix(fix, now - 20000, now)).toBe(false);
   expect(freshFix(fix, now, now)).toBe(true);
 });
+it('preserves valid native course and speed, rejecting unsupported sentinel values', () => {
+  const fix = { latitude: 35, longitude: 139 };
+  expect(normalizeFix({ ...fix, heading: 0, speed: 0 }, now)).toMatchObject({ heading: 0, speed: 0 });
+  expect(normalizeFix({ ...fix, heading: 359.9, speed: 1.3 }, now)).toMatchObject({ heading: 359.9, speed: 1.3 });
+  for (const heading of [-1, 360, NaN, Infinity]) expect(normalizeFix({ ...fix, heading }, now).heading).toBeUndefined();
+  for (const speed of [-1, NaN, Infinity]) expect(normalizeFix({ ...fix, speed }, now).speed).toBeUndefined();
+});

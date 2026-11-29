@@ -8,7 +8,7 @@ import { CanvasMapRenderer } from './renderer';
 import { TILE_PROVIDER } from './config';
 import { G2AudioCapture } from './audio';
 import { PhotonSearchProvider } from './places';
-import { WorkerSpeechRecognizer } from './speech';
+import { WorkerSpeechRecognizer, isSpeechModel } from './speech';
 import { RoadTileDecoder } from './road-decoder';
 import type { SpeechModel } from './speech';
 import type { Mode } from './types';
@@ -27,12 +27,11 @@ async function resume(): Promise<void> {
 const display = new GlassesDisplay(
   value => controller?.connection(value),
   () => { void controller.stop(); },
-  gesture => { void controller.gesture(gesture).catch(error => controller.reportError(error)); },
-  action => { void controller.nativeMenu(action).catch(error => controller.reportError(error)); },
+  gesture => { if (ui.isReady) void controller.gesture(gesture).catch(error => controller.reportError(error)); },
+  action => { if (ui.isReady) void controller.nativeMenu(action).catch(error => controller.reportError(error)); },
   open => { void controller.overlay(open).catch(error => controller.reportError(error)); },
 );
-let speechModel: SpeechModel = 'base';
-try { if (localStorage.getItem('mappop.speech-model') === 'tiny') speechModel = 'tiny'; } catch { /* default */ }
+let speechModel: SpeechModel = 'small';
 let recognizer = new WorkerSpeechRecognizer(speechModel);
 let unsubscribeSpeech = recognizer.observeProgress(value => ui.speechProgress(value));
 const audio = new G2AudioCapture(() => display.appBridge);
@@ -72,22 +71,40 @@ ui.element('credits-open').addEventListener('click', () => {
 ui.element('voice-search').addEventListener('click', () => {
   void controller.nativeMenu('voice-search').catch(error => controller.reportError(error));
 });
+ui.element('place-search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!ui.isReady || ui.searchComposing) return;
+  const text = ui.element<HTMLInputElement>('place-query').value.trim();
+  if (!text) { ui.element<HTMLInputElement>('place-query').focus(); return; }
+  ui.searchSubmitted();
+  void controller.submitText(text).catch(error => controller.reportError(error));
+});
+ui.element('place-results').addEventListener('click', event => {
+  const target = (event.target as Element).closest<HTMLButtonElement>('button[data-place-id]');
+  if (target?.dataset.placeId) void controller.selectSearchResult(target.dataset.placeId).catch(error => controller.reportError(error));
+});
+ui.element('place-cancel').addEventListener('click', () => { void controller.cancelSearch().catch(error => controller.reportError(error)); });
 ui.element('destination-clear').addEventListener('click', () => {
   void controller.clearDestination().catch(error => controller.reportError(error));
 });
 let preparing: AbortController | null = null;
-ui.element<HTMLSelectElement>('speech-model').value = speechModel;
+ui.modelChanged(speechModel);
+function applySpeechModel(model: SpeechModel): void {
+  unsubscribeSpeech();
+  speechModel = model;
+  recognizer = new WorkerSpeechRecognizer(model); controller.setSpeechRecognizer(recognizer);
+  unsubscribeSpeech = recognizer.observeProgress(value => ui.speechProgress(value));
+  ui.modelChanged(model);
+}
 ui.element('speech-model').addEventListener('change', () => {
   if (preparing || controller.state.view === 'search') { ui.element<HTMLSelectElement>('speech-model').value = speechModel; return; }
-  speechModel = ui.element<HTMLSelectElement>('speech-model').value === 'tiny' ? 'tiny' : 'base';
-  unsubscribeSpeech();
-  recognizer = new WorkerSpeechRecognizer(speechModel); controller.setSpeechRecognizer(recognizer);
-  unsubscribeSpeech = recognizer.observeProgress(value => ui.speechProgress(value));
-  try { localStorage.setItem('mappop.speech-model', speechModel); } catch { /* session only */ }
-  ui.resetSpeechProgress();
+  const selected = ui.element<HTMLSelectElement>('speech-model').value;
+  if (!isSpeechModel(selected)) return;
+  applySpeechModel(selected);
+  void display.saveSpeechModel(selected).catch(() => controller.notice('音声モデルの選択を保存できません。'));
 });
 ui.element('speech-prepare').addEventListener('click', () => {
-  if (preparing || controller.state.view === 'search') return;
+  if (!ui.isReady || preparing || controller.state.view === 'search') return;
   const job = new AbortController(); preparing = job;
   void recognizer.prepare(job.signal, () => undefined).catch(error => {
     ui.element('speech-ready').textContent = job.signal.aborted || error.name === 'AbortError' ? '準備を取り消しました' : error.message;
@@ -133,11 +150,17 @@ try {
   catch { controller.notice('保存済みのUp方向を読み込めません。'); }
   try { controller.restoreDestination(await display.restoreDestination()); }
   catch { controller.notice('保存済みの目的地を読み込めません。'); }
+  try { applySpeechModel(await display.restoreSpeechModel()); }
+  catch {
+    applySpeechModel('base');
+    controller.notice('音声モデルの選択を読み込めません。標準のBaseに戻しました。準備前にモデルを確認してください。');
+  }
   // Prepare the mode, but keep glasses blank and GPS off until the first tap.
   const requested = new URLSearchParams(location.search).get('mode');
   const initialMode: Mode = requested === 'mock-static' || requested === 'mock-walk' ? requested
     : requested === 'test-image' || !display.appBridge ? 'test-image' : 'real';
   ui.mode = initialMode;
+  ui.markReady();
   controller.prepare(initialMode);
   console.info('[MapPop] ready');
 } catch (error) { controller.reportError(error); }

@@ -49,6 +49,7 @@ it('returns cancellation rather than publishing a late response', async () => {
   let release!: (response: Response) => void;
   const provider = new PhotonSearchProvider(vi.fn<typeof fetch>().mockImplementation(() => new Promise(resolve => { release = resolve; })), Date.now, null);
   const result = expect(provider.search('カフェ', MOCK_ORIGIN, 1000, abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  await Promise.resolve(); await Promise.resolve();
   abort.abort(); release(new Response(JSON.stringify({ features: [] }))); await result;
 });
 
@@ -61,4 +62,55 @@ it('bypasses even an empty cached result only for an explicit retry', async () =
   expect(fetcher).toHaveBeenCalledTimes(1);
   await provider.search('近くのカフェ', MOCK_ORIGIN, 1000, signal, { forceRefresh: true });
   expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('tries only one segmented fallback, at least two seconds after the first request', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify({ features: [] })))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ features: [] })))
+      .mockImplementationOnce(async () => new Response(JSON.stringify({ features: [feature(2, '駅前本町', 'neighbourhood')] })));
+    const prepared = { text: '川崎区駅前本町', nearby: false, category: null, station: false, candidates: ['川崎区駅前本町', '川崎区 駅前本町'] };
+    const provider = new PhotonSearchProvider(fetcher, Date.now, null, { prepare: async () => prepared });
+    const pending = provider.search('かわさきくえきまえほんちょう', MOCK_ORIGIN, 1000, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(1999); expect(fetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); const result = await pending;
+    expect(fetcher).toHaveBeenCalledTimes(2); expect(result.places[0].name).toBe('駅前本町（地域）');
+    expect(new URL(String(fetcher.mock.calls[1][0])).searchParams.get('q')).toBe('川崎区 駅前本町');
+    expect(new URL(String(fetcher.mock.calls[1][0])).searchParams.has('lang')).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
+it('ranks an exact named facility ahead of nearer unrelated results and preserves provider relevance', () => {
+  const data = { features: [feature(1, '川崎市役所第3庁舎', 'townhall'), feature(2, '川崎市役所', 'townhall', MOCK_ORIGIN.latitude + 0.01), feature(3, '川崎市役所通郵便局', 'post_office')] };
+  expect(parsePlaces(data, MOCK_ORIGIN, false, '川崎市役所').map(p => p.id)).toEqual(['N:2', 'N:1', 'N:3']);
+});
+it('chooses the closer location when several places have the exact same requested name', () => {
+  const data = { features: [feature(1, '同名のカフェ', 'cafe', MOCK_ORIGIN.latitude + 0.01), feature(2, '同名のカフェ', 'cafe')] };
+  expect(parsePlaces(data, MOCK_ORIGIN, false, '同名のカフェ').map(p => p.id)).toEqual(['N:2', 'N:1']);
+});
+
+it('expires empty results after one minute and never persists them or restores old negative entries', async () => {
+  let now = 1000, saved = '';
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify({ features: [] })));
+  const storage = { getItem: () => saved, setItem: (_key: string, value: string) => { saved = value; } };
+  const provider = new PhotonSearchProvider(fetcher, () => now, storage);
+  await provider.search('カフェ', MOCK_ORIGIN, 1000, new AbortController().signal);
+  expect(JSON.parse(saved)).toEqual([]);
+  now += 60_001;
+  await provider.search('カフェ', MOCK_ORIGIN, 1000, new AbortController().signal);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+it('cancels a pending fallback without issuing another request', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async () => new Response(JSON.stringify({ features: [] })));
+    const prepared = { text: '川崎区駅前本町', nearby: false, category: null, station: false, candidates: ['川崎区駅前本町', '川崎区 駅前本町'] };
+    const provider = new PhotonSearchProvider(fetcher, Date.now, null, { prepare: async () => prepared });
+    const abort = new AbortController();
+    const pending = expect(provider.search('住所', MOCK_ORIGIN, 1000, abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(500); abort.abort(); await pending;
+    await vi.advanceTimersByTimeAsync(3000); expect(fetcher).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
 });

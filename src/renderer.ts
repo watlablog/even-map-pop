@@ -123,7 +123,10 @@ export function drawRoads(ctx: CanvasRenderingContext2D,
 }
 
 export class CanvasMapRenderer implements MapRenderer {
-  constructor(private readonly tiles: Pick<TileClient, 'roads'>) {}
+  // One completed view, consumed on the next draw. This also permits rendering
+  // a no-store response once without adding it to any tile cache.
+  private prepared: { tile: { z: number; x: number; y: number }; roads: RoadTile }[] = [];
+  constructor(private readonly tiles: Pick<TileClient, 'roads'> & Partial<Pick<TileClient, 'peekRoads'>>) {}
 
   async testImage(): Promise<Frame> {
     const { element, context: ctx } = canvas();
@@ -140,22 +143,59 @@ export class CanvasMapRenderer implements MapRenderer {
     return frame(element, 'test');
   }
 
+  private coverage(fix: Fix, zoom: number, bearing: number) {
+    const extent = rotatedExtent(CONFIG.width, CONFIG.height, bearing);
+    return { extent, tiles: visibleVectorTiles(fix, zoom, extent.width, extent.height, TILE_PROVIDER.maxZoom) };
+  }
+
+  async ensureData(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0): Promise<void> {
+    const { tiles } = this.coverage(fix, zoom, bearing);
+    const abort = new AbortController(), cancel = () => abort.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) abort.abort();
+    try {
+      const loaded = await Promise.all(tiles.map(async tile => ({ tile, roads: await this.tiles.roads(tile, abort.signal) })));
+      if (abort.signal.aborted) throw abortError();
+      this.prepared = loaded;
+    }
+    finally { abort.abort(); signal.removeEventListener('abort', cancel); }
+  }
+
+  async renderCached(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0, destination?: Destination): Promise<Frame | null> {
+    if (signal.aborted) throw abortError();
+    const { tiles } = this.coverage(fix, zoom, bearing);
+    const loaded: { tile: typeof tiles[number]; roads: RoadTile }[] = [];
+    for (const tile of tiles) {
+      const roads = this.tiles.peekRoads?.(tile) ?? this.prepared.find(p => p.tile.z === tile.z && p.tile.x === tile.x && p.tile.y === tile.y)?.roads;
+      if (!roads) return null; // Never send a partial/blank map as complete.
+      loaded.push({ tile, roads });
+    }
+    this.prepared = [];
+    return this.draw(fix, zoom, signal, bearing, loaded, destination);
+  }
+
   async map(fix: Fix, zoom: number, signal: AbortSignal, bearing = 0, destination?: Destination): Promise<Frame> {
+    const { tiles } = this.coverage(fix, zoom, bearing);
+    const abort = new AbortController(), cancel = () => abort.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) abort.abort();
+    try {
+      const loaded = await Promise.all(tiles.map(async tile => ({ tile, roads: await this.tiles.roads(tile, abort.signal) })));
+      return await this.draw(fix, zoom, signal, bearing, loaded, destination);
+    } finally { abort.abort(); signal.removeEventListener('abort', cancel); }
+  }
+
+  private async draw(fix: Fix, zoom: number, signal: AbortSignal, bearing: number,
+    loaded: { tile: { left: number; top: number; size: number }; roads: RoadTile }[], destination?: Destination): Promise<Frame> {
+    if (signal.aborted) throw abortError();
     const { element, context: ctx } = canvas();
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
     const extent = rotatedExtent(CONFIG.width, CONFIG.height, bearing);
-    const tiles = visibleVectorTiles(fix, zoom, extent.width, extent.height, TILE_PROVIDER.maxZoom);
     ctx.save();
     ctx.translate(CONFIG.width / 2, CONFIG.height / 2);
     ctx.rotate(-bearing * Math.PI / 180);
     ctx.translate(-extent.width / 2, -extent.height / 2);
-    const localAbort = new AbortController();
-    const abort = () => localAbort.abort();
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted) localAbort.abort();
     try {
-      const loaded = await Promise.all(tiles.map(async tile => ({ tile, roads: await this.tiles.roads(tile, localAbort.signal) })));
-      if (localAbort.signal.aborted) throw abortError();
       const started = performance.now();
       drawRoads(ctx, loaded, zoom, extent.width, extent.height);
       ctx.restore();
@@ -173,10 +213,9 @@ export class CanvasMapRenderer implements MapRenderer {
       diagnostics.map.sourceZoom = Math.min(zoom, TILE_PROVIDER.maxZoom);
       return result;
     } catch (error) {
-      localAbort.abort();
       if (signal.aborted) throw abortError();
       if (error instanceof AppError) throw error;
       throw new AppError('map', `地図の描画に失敗しました（${error instanceof Error ? error.message : '不明なエラー'}）。`);
-    } finally { signal.removeEventListener('abort', abort); }
+    }
   }
 }

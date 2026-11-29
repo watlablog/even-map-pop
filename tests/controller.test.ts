@@ -3,7 +3,7 @@ import { MapPopController } from '../src/controller';
 import { CONFIG, MOCK_ORIGIN } from '../src/config';
 import { AppError } from '../src/types';
 import type { Display, Fix, Frame, LocationSource, MapRenderer } from '../src/types';
-import { image } from './fixtures';
+import { image, speechAudio } from './fixtures';
 
 function harness(voice?: { audio: import('../src/audio').AudioCapture; recognizer: import('../src/speech').SpeechRecognizer; provider: import('../src/places').PlaceSearchProvider }) {
   let lastFix = moved(0);
@@ -31,16 +31,20 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-27T12:
 afterEach(() => vi.useRealTimers());
 
 describe('walking updates', () => {
-  it('sends the first fix immediately, ignores jitter and waits for the minimum interval', async () => {
-    const h = harness();
-    await h.controller.start('mock-walk');
+  it('sends the first fix immediately, suppresses sub-2m jitter and updates at most once a second', async () => {
+    const h = harness(); await h.controller.start('mock-walk');
     h.emit(moved(0)); await flush();
+    h.emit(moved(1)); await vi.advanceTimersByTimeAsync(500);
     expect(h.display.send).toHaveBeenCalledTimes(1);
-    h.emit(moved(3)); await vi.advanceTimersByTimeAsync(1000);
-    h.emit(moved(20)); await flush();
+    h.emit(moved(3)); await flush();
     expect(h.display.send).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(500);
     expect(h.display.send).toHaveBeenCalledTimes(2);
+    h.emit(moved(6)); h.emit(moved(9)); await flush();
+    expect(h.display.send).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.display.send).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(h.renderer.map).mock.lastCall![0]).toEqual(moved(9));
     await h.controller.stop();
   });
 
@@ -157,7 +161,8 @@ describe('glasses controls and marker pulses', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.display.sendMarker).not.toHaveBeenCalled();
     h.emit(moved(0)); await vi.advanceTimersByTimeAsync(1000);
-    expect(h.display.sendMarker).toHaveBeenCalledTimes(1);
+    expect(h.display.sendMarker).toHaveBeenCalledTimes(2);
+    expect(h.display.sendMarker).toHaveBeenLastCalledWith(image.marker.on, expect.any(AbortSignal));
     await vi.advanceTimersByTimeAsync(30000);
     expect(h.controller.state.stale).toBe(true);
     const pulses = vi.mocked(h.display.sendMarker).mock.calls.length;
@@ -391,10 +396,11 @@ describe('intro and native menu', () => {
     const h = harness(); h.controller.restoreOrientation('travel');
     await h.controller.start('real'); h.emit({ ...moved(0), accuracy: 8 }); await flush();
     expect(h.controller.state.bearing).toBeNull();
-    h.emit({ ...moved(12), accuracy: 8 }); await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(1000);
+    const east = { ...moved(0), longitude: MOCK_ORIGIN.longitude + 0.001, accuracy: 8, speed: 1.2, heading: 90 };
+    h.emit({ ...east, longitude: MOCK_ORIGIN.longitude + 0.00001 }); await flush();
     expect(h.controller.state.bearing).toBeNull();
-    const east = { ...moved(0), longitude: MOCK_ORIGIN.longitude + 0.001, accuracy: 8 };
-    h.emit(east); await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(1000); h.emit(east); await flush();
     expect(h.controller.state.bearing).toBeCloseTo(90, 2);
     expect(h.controller.state.renderedBearing).toBeCloseTo(90, 2);
     const angle = h.controller.state.bearing;
@@ -520,7 +526,7 @@ it.each([
 
 function searchHarness() {
   const destination = { ...moved(500), id: 'N:7', name: '目的地カフェ', detail: '東京', source: 'photon' as const };
-  const audio = { start: vi.fn(async () => undefined), stop: vi.fn(async () => new Float32Array(16000).fill(0.05)), cancel: vi.fn(async () => undefined) };
+  const audio = { start: vi.fn(async () => undefined), stop: vi.fn(async () => speechAudio()), cancel: vi.fn(async () => undefined) };
   const recognizer = { prepare: vi.fn<import('../src/speech').SpeechRecognizer['prepare']>(async () => undefined), transcribe: vi.fn(async () => '近くのカフェ'), dispose: vi.fn() };
   const provider = { search: vi.fn(async () => ({ places: [destination], cached: false, canExpand: true })) };
   return { ...harness({ audio, recognizer, provider }), audio, recognizer, provider, destination };
@@ -713,4 +719,95 @@ it('leaves the preparing stage and cancels its pending load when native page cre
   expect(h.recognizer.dispose).toHaveBeenCalledOnce(); expect(h.audio.start).not.toHaveBeenCalled();
   await h.controller.gesture('double-tap'); expect(h.controller.state.view).toBe('blank');
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('renders a newly confirmed heading without requiring another ten meters or five seconds', async () => {
+  const h = harness(); h.controller.restoreOrientation('travel');
+  await h.controller.start('real'); h.emit({ ...moved(0), heading: 90, speed: 1, accuracy: 5 }); await flush();
+  await vi.advanceTimersByTimeAsync(1000);
+  h.emit({ ...moved(1), heading: 90, speed: 1, accuracy: 5 }); await flush();
+  expect(h.renderer.map).toHaveBeenCalledTimes(2);
+  expect(h.controller.state.renderedBearing).toBeCloseTo(90);
+  await h.controller.stop();
+});
+
+it('keeps marker phases independent of continuous map redraws', async () => {
+  const h = harness(); await h.controller.start('real'); h.emit(moved(0)); await flush();
+  for (let i = 1; i <= 5; i++) { await vi.advanceTimersByTimeAsync(1000); h.emit(moved(i * 3)); await flush(); }
+  const phases = vi.mocked(h.display.send).mock.calls.map(call => call[2]);
+  expect(phases).toEqual([true, false, true, false, true, false]);
+  expect(h.controller.state.markerVisible).toBe(false);
+  await h.controller.stop(); expect(vi.getTimerCount()).toBe(0);
+});
+
+it('continues cached rotation and blinking while data for another coverage is being fetched', async () => {
+  const h = harness(); let release!: () => void;
+  h.renderer.renderCached = vi.fn<NonNullable<MapRenderer['renderCached']>>().mockImplementation(async () => image);
+  h.renderer.ensureData = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  vi.mocked(h.renderer.renderCached).mockResolvedValueOnce(null);
+  await vi.advanceTimersByTimeAsync(1000); h.emit(moved(20)); await flush();
+  expect(h.renderer.ensureData).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1000); h.emit(moved(3)); await flush();
+  expect(h.renderer.renderCached).toHaveBeenCalledTimes(3);
+  expect(h.display.sendMarker).toHaveBeenCalled();
+  expect(h.renderer.map).not.toHaveBeenCalled();
+  release(); await flush(); await h.controller.stop();
+});
+
+it('draws the latest location once initial road data arrives and sends no partial map', async () => {
+  const h = harness(); let release!: () => void, loaded = false;
+  h.renderer.renderCached = vi.fn(async () => loaded ? image : null);
+  h.renderer.ensureData = vi.fn(() => new Promise<void>(resolve => { release = () => { loaded = true; resolve(); }; }));
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  h.emit(moved(20)); h.emit(moved(40)); await flush();
+  expect(h.renderer.ensureData).toHaveBeenCalledTimes(1); expect(h.display.send).not.toHaveBeenCalled();
+  release(); await flush();
+  expect(vi.mocked(h.renderer.renderCached).mock.lastCall![0]).toEqual(moved(40));
+  expect(h.display.send).toHaveBeenCalledTimes(1);
+  await h.controller.stop();
+});
+
+it('aborts background data when hiding and never writes a late completed map', async () => {
+  const h = harness(); let release!: () => void;
+  h.renderer.renderCached = vi.fn(async () => null);
+  h.renderer.ensureData = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  const signal = vi.mocked(h.renderer.ensureData).mock.calls[0][2];
+  await h.controller.stop(); expect(signal.aborted).toBe(true);
+  release(); await flush(); expect(h.display.send).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
+});
+
+it('uses the common search and destination flow for typed text without arming the microphone', async () => {
+  const h = searchHarness(); h.controller.prepare('mock-static');
+  await h.controller.submitText('川崎市役所');
+  expect(h.controller.state.search?.stage).toBe('results');
+  expect(h.audio.start).not.toHaveBeenCalled(); expect(h.recognizer.prepare).not.toHaveBeenCalled();
+  expect(h.source.start).not.toHaveBeenCalled();
+  await h.controller.selectSearchResult(h.destination.id); await flush();
+  expect(h.controller.state.destination).toEqual(h.destination);
+  expect(h.controller.state.zoom).toBe('overview'); expect(h.controller.state.view).toBe('map');
+  await h.controller.stop();
+});
+
+it('paces map updates using slow native acknowledgements while keeping only the newest pose', async () => {
+  const h = harness();
+  vi.mocked(h.display.send).mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve('success'), 2500)));
+  await h.controller.start('real'); h.emit(moved(0)); await flush();
+  await vi.advanceTimersByTimeAsync(1000); h.emit(moved(20));
+  await vi.advanceTimersByTimeAsync(1500); h.emit(moved(30)); await flush();
+  expect(h.display.send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(624); expect(h.display.send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1); expect(h.display.send).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(h.renderer.map).mock.lastCall![0]).toEqual(moved(30));
+  expect(vi.mocked(h.display.send).mock.lastCall![2]).toBe(false);
+  await h.controller.stop();
+});
+
+it('checks a moving heartbeat at wide scales but skips identical PNG transfers', async () => {
+  const h = harness(); h.controller.restoreZoom('widest');
+  await h.controller.start('real'); h.emit({ ...moved(0), speed: 1 }); await flush();
+  for (let i = 0; i < 5; i++) { await vi.advanceTimersByTimeAsync(1000); h.emit({ ...moved(0), speed: 1 }); await flush(); }
+  expect(h.renderer.map).toHaveBeenCalledTimes(2); expect(h.display.send).toHaveBeenCalledTimes(1);
+  await h.controller.stop();
 });

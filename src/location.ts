@@ -11,6 +11,8 @@ export function normalizeFix(input: Fix, now = Date.now()): Fix {
   if (!validFix(input)) throw new AppError('location', '無効な位置情報を受信しました。もう一度取得してください。');
   const fix: Fix = { latitude: input.latitude, longitude: input.longitude };
   if (Number.isFinite(input.accuracy) && input.accuracy! >= 0) fix.accuracy = input.accuracy;
+  if (Number.isFinite(input.heading) && input.heading! >= 0 && input.heading! < 360) fix.heading = input.heading;
+  if (Number.isFinite(input.speed) && input.speed! >= 0) fix.speed = input.speed;
   let timestamp = input.timestamp;
   if (Number.isFinite(timestamp) && timestamp! >= 1e9 && timestamp! < 1e11) timestamp! *= 1000;
   if (Number.isFinite(timestamp) && timestamp! > 0 && timestamp! <= now + 5000) fix.timestamp = timestamp;

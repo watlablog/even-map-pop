@@ -122,3 +122,32 @@ export function hasSpeech(audio: Float32Array): boolean {
   for (const sample of audio) energy += sample * sample;
   return Math.sqrt(energy / audio.length) >= 0.003;
 }
+
+/** 16kHz mono: remove DC, trim only quiet edges, preserve 200ms context. */
+export function prepareSpeechAudio(input: Float32Array): Float32Array {
+  if (!input.length) return new Float32Array();
+  let mean = 0;
+  for (const value of input) mean += Number.isFinite(value) ? value : 0;
+  mean /= input.length;
+  const output = Float32Array.from(input, value => Number.isFinite(value) ? value - mean : 0);
+  const energies: number[] = [];
+  for (let offset = 0; offset < output.length; offset += 320) {
+    let sum = 0;
+    for (let i = offset; i < Math.min(offset + 320, output.length); i++) sum += output[i] ** 2;
+    energies.push(Math.sqrt(sum / Math.min(320, output.length - offset)));
+  }
+  const peak = Math.max(...energies);
+  if (peak < 0.001) return output;
+  const threshold = Math.max(0.001, Math.min(0.004, peak * 0.08));
+  const first = energies.findIndex(rms => rms >= threshold);
+  let last = energies.length - 1;
+  while (last > first && energies[last] < threshold) last--;
+  const start = Math.max(0, first * 320 - 3200), end = Math.min(output.length, (last + 1) * 320 + 3200);
+  const trimmed = output.slice(start, end); output.fill(0);
+  let rms = 0, maximum = 0;
+  for (const value of trimmed) { rms += value * value; maximum = Math.max(maximum, Math.abs(value)); }
+  rms = Math.sqrt(rms / trimmed.length);
+  const gain = Math.min(4, maximum > 0 ? 0.9 / maximum : 1, rms > 0 ? 0.08 / rms : 1);
+  for (let i = 0; i < trimmed.length; i++) trimmed[i] *= gain;
+  return trimmed;
+}

@@ -53,11 +53,6 @@ export function distanceMeters(a: Fix, b: Fix): number {
   return 6_371_000 * 2 * Math.asin(Math.sqrt(Math.min(1, h)));
 }
 
-export function shouldUpdate(fix: Fix, displayed: Fix | null, elapsedMs: number,
-  movementMeters: number, intervalMs: number): boolean {
-  return !displayed || (elapsedMs >= intervalMs && distanceMeters(displayed, fix) >= movementMeters);
-}
-
 export function bearingDegrees(a: Fix, b: Fix): number {
   const rad = Math.PI / 180;
   const delta = (b.longitude - a.longitude) * rad;
@@ -65,11 +60,6 @@ export function bearingDegrees(a: Fix, b: Fix): number {
   const x = Math.cos(a.latitude * rad) * Math.sin(b.latitude * rad)
     - Math.sin(a.latitude * rad) * Math.cos(b.latitude * rad) * Math.cos(delta);
   return (Math.atan2(y, x) / rad + 360) % 360;
-}
-
-export function reliableMovement(a: Fix, b: Fix): boolean {
-  const accuracy = (fix: Fix) => fix.accuracy !== undefined && Number.isFinite(fix.accuracy) && fix.accuracy >= 0 ? fix.accuracy : 10;
-  return distanceMeters(a, b) >= Math.max(CONFIG.movementMeters, accuracy(a) + accuracy(b));
 }
 
 export function resolveZoom(zoom: Zoom, fix: Fix): number {

@@ -6,7 +6,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { gridTile, MVT_TYPE } from './lib/mvt-fixture.mjs';
 const server = await preview({ preview: { host: '127.0.0.1', port: 5176, strictPort: true } });
-const model = process.env.MAPPOP_SPEECH_MODEL === 'tiny' ? 'tiny' : 'base';
+const model = ['small', 'base', 'tiny'].includes(process.env.MAPPOP_SPEECH_MODEL) ? process.env.MAPPOP_SPEECH_MODEL : 'base';
 let context;
 try {
   await mkdir('artifacts', { recursive: true });
@@ -36,6 +36,7 @@ try {
   page.on('console', msg => { if (msg.type() === 'error' || msg.text().startsWith('Speech runtime:')) console.error('Browser:', msg.text()); });
   page.on('pageerror', error => console.error('Page:', error.message));
   page.on('requestfailed', request => console.error('Fetch:', request.url(), request.failure()?.errorText));
+  await page.route('https://www.google.com/transliterate**', route => { throw new Error('The fixed cafe clip should use category search without conversion'); });
   await page.route('https://photon.komoot.io/**', route => route.fulfill({ json: { features: [{
     properties: { osm_type: 'N', osm_id: 1, name: '検証カフェ', osm_key: 'amenity', osm_value: 'cafe', countrycode: 'JP', city: '千代田区' },
     geometry: { type: 'Point', coordinates: [139.7678, 35.6818] },
@@ -79,6 +80,7 @@ try {
   await page.screenshot({ path: 'artifacts/speech-destination.png', fullPage: true });
   const diagnostics = await page.locator('#speech-diagnostics').textContent();
   const controls = await page.evaluate(() => window.__speechTest.controls);
+  console.log(`Recognized and selected destination: ${diagnostics}; testing offline reload.`);
   // Simulate installed local assets while refusing every remote request. A new
   // worker must load the prepared model from CacheStorage after page reload.
   await page.route('http://127.0.0.1:5176/**', async route => {
@@ -92,6 +94,7 @@ try {
   await expect(page.locator('#speech-ready')).toContainText('準備済み', { timeout: 60000 });
   const result = { model, offlinePrepare: true, remoteModelRequests, recognitionAndSearchMs, diagnostics, controls,
     environment: 'Desktop Chrome with synthetic G2 PCM; iPhone lock behavior NOT tested' };
+  await writeFile(`artifacts/speech-check-${model}.json`, JSON.stringify(result, null, 2));
   await writeFile('artifacts/speech-check.json', JSON.stringify(result, null, 2));
   console.log('PASS:', JSON.stringify(result));
 } finally { await context?.close(); await new Promise(resolve => server.httpServer.close(resolve)); }

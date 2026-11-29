@@ -108,6 +108,10 @@ export class TileClient {
     return { key: `${this.provider.id}:${url}`, url };
   }
   async get(tile: VisibleTile, signal: AbortSignal): Promise<Blob> { return (await this.obtain(tile, signal)).blob; }
+  peekRoads(tile: VisibleTile): RoadTile | null {
+    const entry = this.decoded.get(this.key(tile).key);
+    return entry && entry.expiresAt > this.now() ? entry.roads : null;
+  }
   async roads(tile: VisibleTile, signal: AbortSignal): Promise<RoadTile> {
     const { key } = this.key(tile), decoded = this.decoded.get(key);
     if (signal.aborted) throw abortError();

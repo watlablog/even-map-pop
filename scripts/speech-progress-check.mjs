@@ -9,7 +9,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.addInitScript(() => {
     const callbacks = new Set();
-    window.__loadingTest = { active: null, pendingLayout: null, texts: [], invalidText: [], emit: event => callbacks.forEach(callback => callback(event)) };
+    window.__loadingTest = { active: null, pendingPreferences: null, pendingLayout: null, texts: [], invalidText: [], emit: event => callbacks.forEach(callback => callback(event)) };
     class ModelWorker {
       onmessage = null; onerror = null; terminated = false;
       postMessage(message) { window.__loadingTest.active = { worker: this, id: message.id }; }
@@ -29,7 +29,7 @@ try {
         }
         commit(layout); return true;
       },
-      getLocalStorage: async () => null, setLocalStorage: async () => true,
+      getLocalStorage: async key => key === 'mappop.speech-model' ? new Promise(resolve => { window.__loadingTest.pendingPreferences = () => resolve(null); }) : null, setLocalStorage: async () => true,
       textContainerUpgrade: async text => {
         if (!committedText.has(text.containerID)) { window.__loadingTest.invalidText.push(text); return false; }
         window.__loadingTest.texts.push(text); return true;
@@ -43,6 +43,13 @@ try {
   await page.route('https://**', route => route.abort());
   await page.goto('http://127.0.0.1:5177/?mode=mock-static');
   await expect(page.locator('#connection')).toHaveText('Even App 接続済み');
+  await expect(page.locator('#speech-prepare')).toBeDisabled();
+  await expect(page.locator('#speech-model')).toBeDisabled();
+  await expect(page.locator('#place-submit')).toBeDisabled();
+  expect(await page.evaluate(() => window.__loadingTest.active)).toBe(null);
+  await expect.poll(() => page.evaluate(() => typeof window.__loadingTest.pendingPreferences)).toBe('function');
+  await page.evaluate(() => window.__loadingTest.pendingPreferences());
+  await expect(page.locator('#speech-prepare')).toBeEnabled();
   await page.clock.install();
   const emit = async (phase, { loaded = 0, source = 'network', status = 200, requestState = 'reading', network = loaded, done = false } = {}) => {
     await page.evaluate(({ phase, loaded, source, status, requestState, network, done }) => {
@@ -131,5 +138,5 @@ try {
   await page.evaluate(() => window.__loadingTest.emit({ textEvent: { eventType: 3 } }));
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
   expect(overflow).toBe(false);
-  console.log('PASS: immediate state, bytes/%/HTTP details, stalled download, cache, initialization, retry, shared G2 progress with delayed native creation and strict text IDs, cancel and mobile layout.');
+  console.log('PASS: delayed startup preferences cannot cancel preparation, immediate state, bytes/%/HTTP details, stalled download, cache, initialization, retry, shared G2 progress with delayed native creation and strict text IDs, cancel and mobile layout.');
 } finally { await browser?.close(); await new Promise(resolve => server.httpServer.close(resolve)); }

@@ -1,10 +1,11 @@
-import { isAbort } from './async';
-import { hasSpeech } from './audio';
+import { isAbort, withTimeout } from './async';
+import { hasSpeech, prepareSpeechAudio } from './audio';
 import type { AudioCapture } from './audio';
 import type { SpeechRecognizer } from './speech';
 import { compactSpeechProgress } from './speech-progress';
 import { parseQuery } from './places';
 import type { PlaceSearchProvider } from './places';
+import type { PreparedQuery } from './search-query';
 import { distanceLabel, distanceMeters } from './geo';
 import type { Destination, Fix, Gesture, SearchPanel, SearchState } from './types';
 
@@ -66,7 +67,7 @@ export class VoiceSearchController {
     this.active = true; this.job?.abort(); this.clearTimer();
     const job = new AbortController(); this.job = job; this.finishing = false;
     this.state = { stage: 'preparing', query: '', message: 'モデルを準備中', places: [], selected: 0,
-      radius: 1000, canExpand: false, level: 0, seconds: 0, cached: false, elapsedMs: null }; this.emit();
+      radius: 1000, canExpand: false, level: 0, seconds: 0, cached: false, elapsedMs: null, input: '', inputSource: 'voice' }; this.emit();
     try {
       await this.deps.audio.cancel();
       if (!this.current(job)) return;
@@ -91,13 +92,20 @@ export class VoiceSearchController {
     this.finishing = true; this.clearTimer();
     this.state.stage = 'transcribing'; this.state.message = '日本語を認識しています'; this.emit();
     const started = this.now();
+    this.timer = setInterval(() => {
+      if (this.current(job)) { this.state.message = `日本語を認識中 ${Math.floor((this.now() - started) / 1000)}秒`; this.emit(); }
+    }, 1000);
     try {
-      const audio = await this.deps.audio.stop();
+      const recorded = await this.deps.audio.stop();
+      const audio = prepareSpeechAudio(recorded); recorded.fill(0);
       if (!this.current(job)) { audio.fill(0); return; }
       if (!hasSpeech(audio)) { audio.fill(0); throw new Error('音声が短いか、音が小さすぎます。'); }
-      const text = await this.deps.recognizer.transcribe(audio, job.signal);
+      let text: string;
+      try { text = await this.deps.recognizer.transcribe(audio, job.signal); }
+      finally { if (audio.byteLength) audio.fill(0); }
       if (!this.current(job)) return;
       this.state.elapsedMs = this.now() - started;
+      this.state.input = text; this.state.inputSource = 'voice';
       const query = parseQuery(text);
       this.state.query = query.text;
       this.state.canExpand = !!query.category || query.nearby;
@@ -107,23 +115,62 @@ export class VoiceSearchController {
     finally { if (this.job === job) this.finishing = false; }
   }
 
+  async submitText(text: string, source: 'typed' | 'voice' = 'typed'): Promise<void> {
+    this.active = true; this.job?.abort(); this.clearTimer(); this.finishing = false;
+    const job = new AbortController(); this.job = job;
+    this.state = { stage: 'searching', query: text, input: text, inputSource: source, message: '', places: [], selected: 0,
+      radius: 1000, canExpand: false, level: 0, seconds: 0, cached: false, elapsedMs: null };
+    this.rawQuery = text; this.emit();
+    try {
+      await this.deps.audio.cancel();
+      if (!this.current(job)) return;
+      parseQuery(text);
+      await this.search(text, job);
+    } catch (error) { if (this.current(job) && !isAbort(error)) this.fail(error); }
+  }
+
   private rawQuery = '';
   private async search(text: string, job: AbortController, forceRefresh = false): Promise<void> {
     this.rawQuery = text;
-    this.state.stage = 'searching'; this.state.message = '現在地を再取得中 · 最大11秒'; this.state.selected = 0; this.emit();
-    const started = this.now();
+    this.state.stage = 'searching'; this.state.message = '現在地を再取得中 · 最大11秒'; this.state.selected = 0;
+    this.state.places = []; this.state.cached = false; this.state.notice = undefined; this.emit();
+    const started = this.now(), request = new AbortController();
+    const cancel = () => request.abort();
+    job.signal.addEventListener('abort', cancel, { once: true });
+    let locating = true;
     this.clearTimer();
-    this.timer = setInterval(() => { if (this.current(job)) { this.state.message = `現在地を再取得中 ${Math.floor((this.now() - started) / 1000)}秒 / 最大11秒`; this.emit(); } }, 1000);
-    let origin: Fix;
-    try { origin = await this.deps.origin(job.signal); } finally { if (this.job === job) this.clearTimer(); }
-    this.state.origin = origin;
-    if (!this.current(job)) return;
-    this.state.message = '候補を探しています'; this.emit();
-    const result = await this.deps.provider.search(text, origin, this.state.radius, job.signal, { forceRefresh });
-    if (!this.current(job)) return;
-    this.state.places = result.places; this.state.canExpand = result.canExpand; this.state.cached = result.cached;
-    this.state.stage = result.places.length ? 'results' : 'error';
-    this.state.message = result.places.length ? '' : '候補が見つかりませんでした'; this.emit();
+    this.timer = setInterval(() => {
+      if (this.current(job)) { this.state.message = `${locating ? '現在地を再取得中' : '候補を検索中'} ${Math.floor((this.now() - started) / 1000)}秒 / 最大20秒`; this.emit(); }
+    }, 1000);
+    try {
+      await withTimeout((async () => {
+        const [origin, prepared] = await Promise.all([
+          this.deps.origin(request.signal),
+          this.deps.provider.prepare?.(text, request.signal) ?? Promise.resolve(undefined),
+        ]);
+        if (!this.current(job) || request.signal.aborted) return;
+        locating = false; this.state.origin = origin;
+        this.state.query = prepared?.text ?? parseQuery(text).text;
+        this.state.message = '候補を探しています'; this.emit();
+        const options: { forceRefresh: boolean; prepared?: PreparedQuery } = { forceRefresh };
+        if (prepared) options.prepared = prepared;
+        const result = await this.deps.provider.search(text, origin, this.state.radius, request.signal, options);
+        if (!this.current(job) || request.signal.aborted) return;
+        this.state.query = result.query ?? this.state.query;
+        this.state.notice = result.notice;
+        this.state.places = result.places; this.state.canExpand = result.canExpand; this.state.cached = result.cached;
+        this.state.stage = result.places.length ? 'results' : 'error';
+        this.state.message = result.places.length ? '' : '候補が見つかりませんでした。言葉を変えて再検索できます。'; this.emit();
+      })(), 20_000, '検索が20秒で完了しませんでした。もう一度検索できます。', job.signal);
+    } finally {
+      request.abort(); job.signal.removeEventListener('abort', cancel);
+      if (this.job === job) this.clearTimer();
+    }
+  }
+
+  async select(place: Destination): Promise<void> {
+    if (!this.active || this.state.stage !== 'results' || !this.state.places.some(p => p.id === place.id)) return;
+    await this.cancel(false); await this.deps.select(place);
   }
 
   private fail(error: unknown): void {
@@ -149,7 +196,7 @@ export class VoiceSearchController {
       if (job) try { await this.search(this.rawQuery, job, action === 'retry'); } catch (error) { if (this.current(job) && !isAbort(error)) this.fail(error); }
     } else {
       const place = this.state.places.find(p => p.id === action);
-      if (place) { await this.cancel(false); await this.deps.select(place); }
+      if (place) await this.select(place);
     }
   }
 

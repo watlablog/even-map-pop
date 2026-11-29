@@ -18,6 +18,9 @@ export type SearchStage = 'preparing' | 'recording' | 'transcribing' | 'searchin
 export interface SearchState {
   stage: SearchStage;
   query: string;
+  input?: string;
+  inputSource?: 'typed' | 'voice';
+  notice?: string;
   message: string;
   places: Destination[];
   selected: number;
@@ -37,6 +40,8 @@ export interface Fix {
   longitude: number;
   accuracy?: number;
   timestamp?: number;
+  heading?: number;
+  speed?: number;
 }
 
 export interface MarkerImage {
@@ -102,6 +107,8 @@ export interface Display {
 
 export interface MapRenderer {
   testImage(): Promise<Frame>;
+  renderCached?(fix: Fix, zoom: number, signal: AbortSignal, bearing?: number, destination?: Destination): Promise<Frame | null>;
+  ensureData?(fix: Fix, zoom: number, signal: AbortSignal, bearing?: number): Promise<void>;
   map(fix: Fix, zoom: number, signal: AbortSignal, bearing?: number, destination?: Destination): Promise<Frame>;
 }
 

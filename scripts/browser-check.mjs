@@ -208,11 +208,12 @@ try {
   await hosted.evaluate(() => {
     const stats = window.__native;
     stats.event({ sysEvent: { eventType: 4 } });
-    stats.location({ latitude: 35.681236, longitude: 139.768125, accuracy: 5 });
+    stats.location({ latitude: 35.681236, longitude: 139.767625, accuracy: 5, heading: 90, speed: 1.3, timestamp: Date.now() - 1000 });
+    stats.location({ latitude: 35.681236, longitude: 139.768125, accuracy: 5, heading: 90, speed: 1.3, timestamp: Date.now() });
     stats.event({ menuItemClickEvent: { itemID: 1 } });
     stats.event({ sysEvent: { eventType: 5 } });
   });
-  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /89\.99/);
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /90/);
   await expect(hosted.locator('#orientation-label')).toHaveText('進行方向↑');
   expect(await hosted.evaluate(() => window.__native.layouts.at(-1).menuObject.menuItems[0].itemName)).toBe('Up方向：進行方向↑');
   expect(await hosted.evaluate(() => window.__native.starts)).toBe(1);
@@ -238,7 +239,7 @@ try {
   }
   expect(rotationChanges).toBeGreaterThan(100);
   await toggleNativeDirection();
-  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /89\.99/);
+  await expect(hosted.locator('#map-preview')).toHaveAttribute('data-bearing', /90/);
   const framesBeforeCredits = await hosted.evaluate(() => window.__native.images.filter(id => id === 2).length);
   await hosted.evaluate(() => {
     window.__native.event({ sysEvent: { eventType: 4 } });
@@ -248,6 +249,8 @@ try {
   await expect(hosted.locator('.credits-preview')).toContainText('OpenStreetMap');
   for (let i = 0; i < 3; i++) await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
   await expect(hosted.locator('.credits-preview')).toContainText('@mapbox/vector-tile');
+  await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
+  await expect(hosted.locator('.credits-preview')).toContainText('Google Japanese Input');
   await hosted.evaluate(() => window.__native.event({ textEvent: { eventType: 2 } }));
   await expect(hosted.locator('.credits-preview')).toContainText('Even Hub SDK');
   await hosted.screenshot({ path: 'artifacts/browser-credits.png', fullPage: true });
@@ -267,10 +270,41 @@ try {
   await hosted.evaluate(() => window.__native.event({ sysEvent: {} }));
   await expect(hosted.locator('#map-preview canvas')).toBeVisible();
   expect(await hosted.evaluate(() => window.__native.starts)).toBe(2);
+  // Text input bypasses ASR; verify conversion, editing, cancellation and the
+  // shared destination flow against fixtures, never a public place service.
+  let convertedRequests = 0, placeRequests = 0;
+  await hosted.route('https://www.google.com/transliterate**', route => {
+    convertedRequests++;
+    return route.fulfill({ json: [['らぞーな', ['ラゾーナ']], ['かわさき', ['川崎']]] });
+  });
+  await hosted.route('https://photon.komoot.io/**', async route => {
+    placeRequests++;
+    return route.fulfill({ json: { features: [{ properties: { osm_id: 900, osm_type: 'N', name: 'ラゾーナ川崎プラザ', osm_key: 'shop', osm_value: 'mall', countrycode: 'JP', city: '川崎市' }, geometry: { type: 'Point', coordinates: [139.6959, 35.5332] } }] } });
+  });
+  await hosted.locator('#place-query').fill('らぞーなかわさき');
+  await hosted.locator('#place-query').dispatchEvent('compositionstart');
+  await hosted.locator('#place-query').press('Enter');
+  expect(placeRequests).toBe(0); expect(convertedRequests).toBe(0);
+  await hosted.locator('#place-query').dispatchEvent('compositionend');
+  await hosted.locator('#place-query').press('Enter');
+  await expect(hosted.locator('#place-results button')).toContainText('ラゾーナ川崎プラザ');
+  await expect(hosted.locator('#place-converted')).toContainText('ラゾーナ川崎');
+  await expect(hosted.locator('#place-query')).toHaveValue('らぞーなかわさき');
+  expect(convertedRequests).toBe(1); expect(placeRequests).toBe(1);
+  await hosted.locator('#place-query').fill('入力途中の変更');
+  await hosted.waitForTimeout(1100);
+  await expect(hosted.locator('#place-query')).toHaveValue('入力途中の変更');
+  expect(placeRequests).toBe(1);
+  await hosted.locator('#place-results button').click();
+  await expect(hosted.locator('#destination-info')).toContainText('ラゾーナ川崎プラザ');
+  await expect(hosted.locator('#zoom-label')).toHaveText('全体');
+  await hosted.setViewportSize({ width: 390, height: 844 });
+  expect(await hosted.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await hosted.screenshot({ path: 'artifacts/browser-text-search.png', fullPage: true });
   await hosted.close();
   await hostedContext.close();
   expect(errors).toEqual([]);
-  console.log('PASS: six-second blinking intro, native orientation and credits menu, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, 1km/5km/10km/Widest, saved zoom, mock walk, stop, error retention, mobile layout.');
+  console.log('PASS: typed search without ASR, kana conversion, IME confirmation, edit preservation, destination selection, six-second blinking intro, native orientation and credits menu, tap show/hide/show with a simulated SDK host, marker-only blinking, zoom confirmation, 1km/5km/10km/Widest, saved zoom, mock walk, stop, error retention, mobile layout.');
   console.log('Screenshots: artifacts/browser-{desktop,mobile,map-error}.png');
 } finally {
   await browser?.close();

@@ -7,6 +7,7 @@ import { createModelFetch, ModelDownloadError } from './model-fetch';
 import type { SpeechModel } from './speech';
 
 const models = {
+  small: { id: 'onnx-community/whisper-small', revision: '36050c46d777d46dc4b5f43f6d90574fc38f8732' },
   base: { id: 'onnx-community/whisper-base', revision: '27a07b4b52b3a4c5886134bb4320e93e1a4bbc7c' },
   tiny: { id: 'onnx-community/whisper-tiny', revision: 'ff4177021cc41f7db950912b73ea4fdf7d01d8e7' },
 } as const;

@@ -1,32 +1,20 @@
-import { abortError } from './async';
+import { abortError, withTimeout } from './async';
+import { JapaneseQueryConverter } from './search-query';
+import type { PreparedQuery, QueryConverter } from './search-query';
+export { parseQuery } from './search-query';
 import { distanceMeters, validFix } from './geo';
 import type { Destination, Fix } from './types';
 import { diagnostics } from './diagnostics';
 
-export interface PlaceResults { places: Destination[]; cached: boolean; canExpand: boolean }
+export interface PlaceResults { places: Destination[]; cached: boolean; canExpand: boolean; query?: string; notice?: string }
+export interface SearchOptions { forceRefresh?: boolean; prepared?: PreparedQuery }
 export interface PlaceSearchProvider {
-  search(text: string, origin: Fix, radius: number, signal: AbortSignal, options?: { forceRefresh?: boolean }): Promise<PlaceResults>;
+  prepare?(text: string, signal: AbortSignal): Promise<PreparedQuery>;
+  search(text: string, origin: Fix, radius: number, signal: AbortSignal, options?: SearchOptions): Promise<PlaceResults>;
 }
 
-const CATEGORIES: Record<string, string> = {
-  'カフェ': 'amenity:cafe', '喫茶店': 'amenity:cafe', 'コーヒー': 'amenity:cafe',
-  'コンビニ': 'shop:convenience', 'コンビニエンスストア': 'shop:convenience',
-  '駅': 'railway:station', 'トイレ': 'amenity:toilets', 'お手洗い': 'amenity:toilets',
-  '薬局': 'amenity:pharmacy', '飲食店': 'amenity:restaurant', 'レストラン': 'amenity:restaurant',
-};
-const CACHE_KEY = 'mappop.place-cache.v1';
+const CACHE_KEY = 'mappop.place-cache.v2';
 const TTL = 24 * 60 * 60 * 1000;
-
-export function parseQuery(raw: string) {
-  if (/営業中|評価が高い|人気順/.test(raw)) throw new Error('営業時間・評価での絞り込みは未対応です。店名か種類を話してください。');
-  const nearby = /近く|近所|周辺/.test(raw);
-  let text = raw.normalize('NFKC').trim().replace(/[。.!?！？]+$/u, '').trim()
-    .replace(/^(?:近くの|近所の|周辺の)/u, '').replace(/(?:を探してください|を探して|を検索して|に行きたい|を探す|を検索)$/u, '').trim();
-  if (text === 'スタバ') text = 'スターバックス';
-  if (text === 'セブン') text = 'セブンイレブン';
-  if (!text || text.length > 80) throw new Error('短い店名・駅名・種類を話してください。');
-  return { text, nearby, category: CATEGORIES[text] ?? null, station: text.endsWith('駅') };
-}
 
 export function validDestination(value: unknown): value is Destination {
   if (!value || typeof value !== 'object') return false;
@@ -36,7 +24,7 @@ export function validDestination(value: unknown): value is Destination {
     && typeof place.detail === 'string' && place.detail.length <= 200 && validFix(place);
 }
 
-export function parsePlaces(payload: unknown, origin: Fix, station: boolean): Destination[] {
+export function parsePlaces(payload: unknown, origin: Fix, station: boolean, query = ''): Destination[] {
   const features = (payload as { features?: unknown[] } | null)?.features;
   if (!Array.isArray(features)) throw new Error('検索サービスの応答を読み取れません。');
   const places: Destination[] = [];
@@ -50,6 +38,7 @@ export function parsePlaces(payload: unknown, origin: Fix, station: boolean): De
     if ((typeof id !== 'number' && typeof id !== 'string') || !/^\d+$/.test(String(id))) continue;
     let name = typeof props.name === 'string' ? props.name.replace(/\s+/g, ' ').trim() : '';
     if (!name) continue;
+    if (['neighbourhood', 'suburb', 'quarter', 'city', 'town', 'village', 'administrative'].includes(String(props.osm_value))) name += '（地域）';
     if (props.osm_value === 'station' && !name.endsWith('駅')) name += '駅';
     const detail = [...new Set([props.city, props.district, props.street, props.housenumber].filter(v => typeof v === 'string' && v))].join(' ').replace(/\s+/g, ' ');
     const place: Destination = { id: `${String(props.osm_type ?? 'OSM')}:${id}`, name: name.slice(0, 120), detail: detail.slice(0, 200),
@@ -57,7 +46,12 @@ export function parsePlaces(payload: unknown, origin: Fix, station: boolean): De
     if (!validDestination(place) || places.some(p => p.id === place.id)) continue;
     places.push(place);
   }
-  places.sort((a, b) => distanceMeters(origin, a) - distanceMeters(origin, b));
+  const key = (value: string) => value.normalize('NFKC').replace(/[\s・ー]/gu, '').toLowerCase();
+  const term = key(query);
+  const score = (place: Destination) => !term ? 0 : key(place.name.replace(/（地域）$/u, '')) === term ? 2 : key(place.name).includes(term) ? 1 : 0;
+  const rank = new Map(places.map((p, i) => [p.id, i]));
+  places.sort((a, b) => score(b) - score(a)
+    || (!term || score(a) === 2 || a.name === b.name ? distanceMeters(origin, a) - distanceMeters(origin, b) : rank.get(a.id)! - rank.get(b.id)!));
   return places.filter((place, index) => !station || !places.slice(0, index).some(p => p.name === place.name && distanceMeters(p, place) < 150)).slice(0, 5);
 }
 
@@ -77,23 +71,27 @@ export class PhotonSearchProvider implements PlaceSearchProvider {
   private nextAt = 0;
   private cache: Cached[] = [];
   constructor(private readonly fetcher: typeof fetch = (input, init) => fetch(input, init), private readonly now = Date.now,
-    private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof localStorage === 'undefined' ? null : localStorage) {
+    private readonly storage: Pick<Storage, 'getItem' | 'setItem'> | null = typeof localStorage === 'undefined' ? null : localStorage,
+    private readonly converter: QueryConverter = new JapaneseQueryConverter(fetcher)) {
     try {
       const saved: unknown = JSON.parse(storage?.getItem(CACHE_KEY) ?? '[]');
       if (Array.isArray(saved)) this.cache = saved.filter((x): x is Cached => x && typeof x.key === 'string'
-        && Number.isFinite(x.expires) && x.expires > now() && Array.isArray(x.places) && x.places.every(validDestination)).slice(-20);
+        && Number.isFinite(x.expires) && x.expires > now() && Array.isArray(x.places) && x.places.length > 0 && x.places.every(validDestination)).slice(-20);
       storage?.setItem(CACHE_KEY, JSON.stringify(this.cache));
     } catch { /* Private browsing can disable storage; the in-memory cache still works. */ }
   }
 
-  async search(raw: string, origin: Fix, radius: number, signal: AbortSignal, options: { forceRefresh?: boolean } = {}): Promise<PlaceResults> {
+  prepare(text: string, signal: AbortSignal): Promise<PreparedQuery> { return this.converter.prepare(text, signal); }
+
+  async search(raw: string, origin: Fix, radius: number, signal: AbortSignal, options: SearchOptions = {}): Promise<PlaceResults> {
     if (signal.aborted) throw abortError();
     if (!validFix(origin) || ![1000, 5000, 10000].includes(radius)) throw new Error('検索位置・範囲が無効です。');
-    const query = parseQuery(raw);
+    const query = options.prepared ?? await this.prepare(raw, signal);
+    if (signal.aborted) throw abortError();
     const canExpand = !!query.category || query.nearby;
-    const key = cacheFingerprint(`${query.text}|${query.nearby}|${origin.latitude.toFixed(3)}|${origin.longitude.toFixed(3)}|${radius}`);
+    const key = cacheFingerprint(`${query.candidates.join(' / ')}|${query.nearby}|${origin.latitude.toFixed(3)}|${origin.longitude.toFixed(3)}|${radius}`);
     const cached = this.cache.find(entry => entry.key === key && entry.expires > this.now());
-    if (cached && !options.forceRefresh) { diagnostics.counts.placeCacheHits++; return { places: cached.places.map(p => ({ ...p })).filter(p => !canExpand || distanceMeters(origin, p) <= radius).sort((a, b) => distanceMeters(origin, a) - distanceMeters(origin, b)), cached: true, canExpand }; }
+    if (cached && !options.forceRefresh) { diagnostics.counts.placeCacheHits++; return { places: cached.places.map(p => ({ ...p })).filter(p => !canExpand || distanceMeters(origin, p) <= radius), cached: true, canExpand, query: query.text, notice: query.notice }; }
     if (this.busy) throw new Error('検索中です。完了してから再試行してください。');
     if (this.now() < this.nextAt) throw new Error('少し待ってから、もう一度検索してください。');
     this.busy = true;
@@ -117,21 +115,38 @@ export class PhotonSearchProvider implements PlaceSearchProvider {
           params.set('bbox', `${origin.longitude - lon},${origin.latitude - lat},${origin.longitude + lon},${origin.latitude + lat}`);
         }
       }
-      diagnostics.counts.placeRequests++;
-      const response = await this.fetcher(`https://photon.komoot.io${path}?${params}`, { signal: abort.signal });
-      if (!response.ok) throw new Error(response.status === 429 ? '検索サービスが混雑しています。時間を置いて再試行してください。' : '検索に接続できません。もう一度検索できます。');
-      const places = parsePlaces(await response.json(), origin, query.station || query.category === 'railway:station')
-        .filter(p => !canExpand || distanceMeters(origin, p) <= radius);
+      let places: Destination[] = [];
+      const candidates = query.category ? [query.text] : query.candidates;
+      for (let index = 0; index < candidates.length; index++) {
+        if (index) {
+          const wait = Math.max(0, this.nextAt - this.now());
+          if (wait) await new Promise<void>((resolve, reject) => {
+            const cancelWait = () => { clearTimeout(timer); reject(abortError()); };
+            const timer = setTimeout(() => { abort.signal.removeEventListener('abort', cancelWait); resolve(); }, wait);
+            abort.signal.addEventListener('abort', cancelWait, { once: true });
+            if (abort.signal.aborted) cancelWait();
+          });
+          params.set('q', candidates[index]);
+        }
+        if (abort.signal.aborted) throw abortError();
+        this.nextAt = this.now() + 2000;
+        diagnostics.counts.placeRequests++;
+        const response = await withTimeout(this.fetcher(`https://photon.komoot.io${path}?${params}`, { signal: abort.signal, credentials: 'omit' }), 6000, '検索がタイムアウトしました。', abort.signal);
+        if (!response.ok) throw new Error(response.status === 429 ? '検索サービスが混雑しています。時間を置いて再試行してください。' : '検索に接続できません。もう一度検索できます。');
+        places = parsePlaces(await withTimeout(response.json(), 6000, '検索がタイムアウトしました。', abort.signal), origin, query.station || query.category === 'railway:station', query.category ? '' : query.text)
+          .filter(p => !canExpand || distanceMeters(origin, p) <= radius);
+        if (places.length) break;
+      }
       if (signal.aborted) throw abortError();
       this.cache = this.cache.filter(entry => entry.key !== key && entry.expires > this.now());
-      this.cache.push({ key, expires: this.now() + TTL, places }); this.cache = this.cache.slice(-20);
-      try { this.storage?.setItem(CACHE_KEY, JSON.stringify(this.cache)); } catch { /* memory-only cache */ }
-      return { places, cached: false, canExpand };
+      this.cache.push({ key, expires: this.now() + (places.length ? TTL : 60_000), places }); this.cache = this.cache.slice(-20);
+      try { this.storage?.setItem(CACHE_KEY, JSON.stringify(this.cache.filter(entry => entry.places.length > 0))); } catch { /* memory-only cache */ }
+      return { places, cached: false, canExpand, query: query.text, notice: query.notice };
     } catch (error) {
       if (signal.aborted) throw abortError();
       if (abort.signal.aborted) throw new Error('検索がタイムアウトしました。もう一度検索できます。');
       if (error instanceof TypeError) throw new Error('検索に接続できません。通信を確認して、もう一度検索してください。');
       throw error;
-    } finally { clearTimeout(timeout); signal.removeEventListener('abort', cancel); this.busy = false; }
+    } finally { abort.abort(); clearTimeout(timeout); signal.removeEventListener('abort', cancel); this.busy = false; }
   }
 }

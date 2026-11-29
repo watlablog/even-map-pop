@@ -58,7 +58,7 @@ try {
   };
   const speak = async () => {
     await expect(page.locator('#map-preview')).toHaveAttribute('data-search-stage', 'recording');
-    await page.evaluate(() => { const pcm = new Uint8Array(32000); for (let i = 0; i < pcm.length; i += 2) pcm[i + 1] = 16;
+    await page.evaluate(() => { const pcm = new Uint8Array(32000); const view = new DataView(pcm.buffer); for (let i = 0; i < pcm.length / 2; i++) view.setInt16(i * 2, Math.round(Math.sin(i * 0.1) * 3000), true);
       window.__locationTest.emit({ audioEvent: { source: 'glasses', audioPcm: pcm, speakerRole: 'unknown' } }); }); await tap();
   };
   await tap(); await expect(page.locator('#map-preview canvas')).toBeVisible();

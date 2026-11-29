@@ -2,16 +2,17 @@
   "package_id": "io.github.watlablog.mappop",
   "edition": "202601",
   "name": "MapPop",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
     {
       "name": "network",
-      "desc": "地図タイル・音声認識モデルを取得し、認識した検索語と付近の位置から場所を探します。",
+      "desc": "地図・音声認識モデルを取得します。検索語をGoogle日本語入力へ、検索語と付近の位置をPhotonへ送ります。",
       "whitelist": [
         "https://vector.openstreetmap.org",
         "https://photon.komoot.io",
+        "https://www.google.com",
         "https://huggingface.co",
         "https://cas-bridge.xethub.hf.co",
         "https://cdn-lfs.huggingface.co",

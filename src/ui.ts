@@ -2,6 +2,8 @@ import { CONFIG, TILE_PROVIDER, orientationLabel, zoomChoices, zoomLabel } from 
 import { CREDIT_PAGES, LEGAL_NOTICES, SDK_LICENSE } from './credits';
 import { searchPanel } from './voice-search';
 import { distanceLabel, distanceMeters } from './geo';
+import { SPEECH_MODEL_BYTES } from './speech';
+import type { SpeechModel } from './speech';
 import { speechBytes, speechPhaseLabel } from './speech-progress';
 import type { SpeechProgress } from './speech';
 import { diagnostics } from './diagnostics';
@@ -16,12 +18,18 @@ export class CompanionUI {
   private frameCount = 0;
   private speechPreparing = false;
   private searching = false;
+  private initialized = false;
+  private searchDirty = false;
+  searchComposing = false;
+  private lastSearchInput: string | null = null;
+  private resultSignature = '';
+  private selectedModel: SpeechModel = 'small';
 
   constructor(root: HTMLElement) {
     this.root = root;
     root.innerHTML = `
       <header class="header wrap">
-        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 04</span></a>
+        <a class="brand" href="./" aria-label="MapPop ホーム"><span class="brand-icon" aria-hidden="true">↟</span>MapPop<span class="version">MVP 06</span></a>
         <span class="connection" id="connection" role="status">接続を確認中</span>
       </header>
       <main class="wrap">
@@ -54,11 +62,22 @@ export class CompanionUI {
             <details class="gesture-controls"><summary>G2操作の確認</summary><p>1.5秒以内に上下どちらかを2回押すと倍率一覧が開きます。</p><div><button id="gesture-up">上へ</button><button id="gesture-down">下へ</button><button id="gesture-tap">タップ</button><button id="gesture-double-tap">ダブルタップ</button><button id="orientation-toggle">Up方向を切替</button><button id="credits-open">Credits & Licenses</button><button id="voice-search">音声検索</button><button id="destination-clear">目的地を解除</button></div></details>
           </section>
         </div>
+        <section class="place-search" aria-label="場所を検索">
+          <h2>場所を検索</h2><p>店名・施設名・住所を入力できます。音声認識後の言葉も、ここで修正できます。</p>
+          <form id="place-search-form">
+            <label for="place-query">キーワード</label>
+            <input id="place-query" type="search" maxlength="80" enterkeyhint="search" placeholder="例：川崎駅、ラゾーナ川崎" autocomplete="off">
+            <div class="actions"><button class="primary" type="submit" id="place-submit">検索</button><button class="secondary" type="button" id="place-cancel" hidden>検索を閉じる</button></div>
+          </form>
+          <p id="place-status" role="status">入力して検索すると、付近の場所を探します。</p><p id="place-converted" hidden></p><p id="place-notice" hidden></p>
+          <ul id="place-results" aria-label="検索候補"></ul>
+          <p class="field-help">音声はiPhone内で認識します。かな変換には検索語だけをGoogle日本語入力へ、場所の検索には検索語と付近の位置をPhotonへ送ります。候補の距離は直線距離です。</p>
+        </section>
         <section class="speech-setup" aria-label="音声検索の初回準備">
-          <h2>音声検索の準備</h2><p>初回はWi-Fiで音声モデルを準備してください。音声はiPhone内で認識し、検索する言葉と付近の位置だけをPhotonへ送ります。</p>
-          <label for="speech-model">認識モデル</label><select id="speech-model"><option value="base">標準 · 日本語の精度を優先</option><option value="tiny">軽量 · 実機で速度を比較</option></select>
+          <h2>音声検索の準備</h2><p>初回はWi-Fiで音声モデルを準備してください。音声はiPhone内で認識し、検索語はかな変換にGoogle日本語入力へ、検索語と付近の位置はPhotonへ送ります。</p>
+          <label for="speech-model">認識モデル</label><select id="speech-model"><option value="small">高精度 · Small · 約250MB（推奨）</option><option value="base">標準 · Base · 約100MB</option><option value="tiny">軽量 · 実機で速度を比較</option></select>
           <div class="actions"><button class="primary" id="speech-prepare">モデルを準備</button><button class="secondary" id="speech-cancel" disabled>準備を取り消す</button></div>
-          <p id="speech-ready" role="status">モデル未準備 · 初回は約100MB</p>
+          <p id="speech-ready" role="status">モデル未準備 · 選択したモデルは約250MB</p>
           <div id="speech-progress-wrap" hidden>
             <progress id="speech-progress" max="100" aria-label="音声モデルの準備進捗"></progress>
             <p id="speech-transfer"></p><p id="speech-elapsed"></p>
@@ -78,15 +97,20 @@ export class CompanionUI {
           <div id="notices" class="notices" aria-live="polite"></div>
         </section>
         <details class="licenses"><summary>測位・通信の詳細</summary><pre id="runtime-diagnostics"></pre></details>
-        <details class="licenses"><summary>Credits & Licenses</summary><p>Map data: © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap copyright / ODbL</a></p><p>Even Hub SDK 0.0.16 · MIT License</p><pre id="sdk-license"></pre><p>地図・音声認識・実行ライブラリのライセンス</p><pre id="thirdparty-license"></pre><a href="https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt" target="_blank" rel="noopener noreferrer">ONNX Runtime upstream third-party notices</a></details>
+        <details class="licenses"><summary>Credits & Licenses</summary><p>Map data: © OpenStreetMap contributors · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap copyright / ODbL</a></p><p>Even Hub SDK 0.0.16 · MIT License</p><pre id="sdk-license"></pre><p>かな漢字変換：<a href="https://www.google.co.jp/intl/jp/ime/cgiapi.html" target="_blank" rel="noopener noreferrer">Google日本語入力 CGI API</a>（検索語のみ送信）</p><p>地図・音声認識・実行ライブラリのライセンス</p><pre id="thirdparty-license"></pre><a href="https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt" target="_blank" rel="noopener noreferrer">ONNX Runtime upstream third-party notices</a></details>
         <footer><span>MapPop <span class="muted">/ Even G2 + iPhone</span></span><span>立ち止まって、表示を確認。</span></footer>
       </main>`;
+    this.element('place-query').addEventListener('compositionstart', () => { this.searchComposing = true; });
+    this.element('place-query').addEventListener('compositionend', () => { this.searchComposing = false; });
+    this.element('place-query').addEventListener('input', () => { this.searchDirty = true; });
+    this.speechControls();
+    this.element<HTMLButtonElement>('place-submit').disabled = true;
     this.text('sdk-license', SDK_LICENSE);
     this.text('thirdparty-license', LEGAL_NOTICES);
     this.element<HTMLSelectElement>('mode').addEventListener('change', () => {
       this.text('mode-help', {
         'test-image': '位置情報や地図通信を使わず、道路とマーカーを表示します。',
-        real: 'Even Appで位置情報を許可してください。10mの移動・最短5秒で更新します。',
+        real: 'Even Appで位置情報を許可してください。位置・進行方向の変化に合わせて更新します。',
         'mock-static': '実位置は取得しません。東京駅周辺のOSM地図を読み込みます。',
         'mock-walk': '実位置は取得しません。東京駅から北へ約1.3m/秒で模擬移動します。',
       }[this.mode]);
@@ -108,12 +132,23 @@ export class CompanionUI {
   set mode(value: Mode) { this.element<HTMLSelectElement>('mode').value = value; this.element('mode').dispatchEvent(new Event('change')); }
 
   private speechControls(): void {
-    this.element<HTMLButtonElement>('speech-prepare').disabled = this.speechPreparing || this.searching;
+    this.element<HTMLButtonElement>('speech-prepare').disabled = !this.initialized || this.speechPreparing || this.searching;
     this.element<HTMLButtonElement>('speech-cancel').disabled = !this.speechPreparing;
-    this.element<HTMLSelectElement>('speech-model').disabled = this.speechPreparing || this.searching;
+    this.element<HTMLSelectElement>('speech-model').disabled = !this.initialized || this.speechPreparing || this.searching;
+  }
+  get isReady(): boolean { return this.initialized; }
+  markReady(): void {
+    this.initialized = true;
+    this.element<HTMLButtonElement>('place-submit').disabled = false;
+    this.speechControls();
+  }
+  searchSubmitted(): void { this.searchDirty = false; }
+  modelChanged(model: SpeechModel): void {
+    this.selectedModel = model; this.element<HTMLSelectElement>('speech-model').value = model;
+    this.resetSpeechProgress();
   }
   resetSpeechProgress(): void {
-    this.speechPreparing = false; this.text('speech-ready', 'モデル未準備');
+    this.speechPreparing = false; this.text('speech-ready', `モデル未準備 · ${SPEECH_MODEL_BYTES[this.selectedModel]} · 準備ボタンでダウンロード`);
     delete this.element('speech-ready').dataset.phase;
     this.element('speech-progress-wrap').hidden = true; this.speechControls();
   }
@@ -165,7 +200,7 @@ export class CompanionUI {
     this.element('error').hidden = !state.issue;
     this.text('error', state.issue?.message ?? '');
     this.element<HTMLButtonElement>('stop').disabled = !state.running;
-    this.element<HTMLButtonElement>('start').disabled = state.connection === 'connecting' || state.view === 'search';
+    this.element<HTMLButtonElement>('start').disabled = !this.initialized || state.connection === 'connecting' || state.view === 'search';
     this.element<HTMLButtonElement>('retry').disabled = state.view === 'search';
     this.element<HTMLSelectElement>('mode').disabled = state.view === 'search';
     this.text('coordinates', state.fix ? `${state.fix.latitude.toFixed(6)} / ${state.fix.longitude.toFixed(6)}` : '— / —');
@@ -182,9 +217,37 @@ export class CompanionUI {
     this.element('map-preview').dataset.bearing = String(state.renderedBearing);
     this.text('speech-diagnostics', state.lastSpeechMs === null ? '最終認識時間：未計測' : `最終認識時間：${(state.lastSpeechMs / 1000).toFixed(2)}秒（録音終了〜文字認識）`);
     this.text('destination-info', state.destination ? `目的地：${state.destination.name}${state.fix ? ` / ${distanceLabel(distanceMeters(state.fix, state.destination))}` : ''}` : '目的地なし');
-    this.element<HTMLButtonElement>('voice-search').disabled = state.view === 'search';
+    this.element<HTMLButtonElement>('voice-search').disabled = !this.initialized || state.view === 'search';
     this.element<HTMLButtonElement>('destination-clear').disabled = !state.destination || state.view === 'search';
     this.searching = state.view === 'search'; this.speechControls();
+    this.element('place-cancel').hidden = !this.searching;
+    const search = state.search;
+    if (search?.input !== undefined && search.input !== this.lastSearchInput) {
+      this.lastSearchInput = search.input;
+      if (!this.searchDirty) this.element<HTMLInputElement>('place-query').value = search.input;
+    }
+    if (search) {
+      this.text('place-status', search.stage === 'results' ? `${search.places.length}件の候補 · 選択して目的地に設定` : search.message || '音声検索中');
+      this.element('place-converted').hidden = !search.query;
+      this.text('place-converted', `検索語：${search.query}`);
+      this.element('place-notice').hidden = !search.notice;
+      this.text('place-notice', search.notice ?? '');
+    } else {
+      this.text('place-status', '入力して検索すると、付近の場所を探します。');
+      this.element('place-converted').hidden = true; this.element('place-notice').hidden = true;
+      this.lastSearchInput = null;
+    }
+    const signature = JSON.stringify(search?.stage === 'results' ? [search.places, search.origin] : []);
+    if (signature !== this.resultSignature) {
+      this.resultSignature = signature;
+      const list = this.element('place-results'); list.replaceChildren();
+      if (search?.stage === 'results') for (const place of search.places) {
+        const item = document.createElement('li'), button = document.createElement('button');
+        button.type = 'button'; button.dataset.placeId = place.id;
+        button.textContent = `${place.name} · ${search.origin ? distanceLabel(distanceMeters(search.origin, place)) : ''} ${place.detail}`;
+        item.append(button); list.append(item);
+      }
+    }
     this.element('map-preview').dataset.zoom = String(state.zoom);
     this.element('map-preview').dataset.markerVisible = String(state.markerVisible);
     this.element('map-preview').dataset.visible = String(state.visible);
@@ -224,6 +287,8 @@ export class CompanionUI {
       `最終受信：${time(state.lastReceivedAt)}`,
       `測位時刻：${state.fix?.timestamp === undefined ? '不明' : `${time(state.fix.timestamp)}（${Math.max(0, Math.floor((Date.now() - state.fix.timestamp) / 1000))}秒前）`}`,
       `精度：${state.fix?.accuracy === undefined ? '不明' : `±${state.fix.accuracy}m`}`,
+      `進行方向：${diagnostics.motion.source} · ${diagnostics.motion.bearing === null ? '待機' : `${diagnostics.motion.bearing.toFixed(1)}°`} · 位置通知間隔 ${diagnostics.motion.fixIntervalMs}ms`,
+      `地図送信：受付待ち平均 ${diagnostics.motion.ackMs}ms · 最新位置受信から送信開始 ${diagnostics.motion.sendDelayMs}ms`,
       `道路地図：配信z${diagnostics.map.sourceZoom} · 解析 ${diagnostics.map.decodeMs}ms · 描画/PNG ${diagnostics.map.drawMs}ms`,
       `地図キャッシュ：取得 ${(diagnostics.map.rawCacheBytes / 1048576).toFixed(1)}MiB / 32 · 道路 ${(diagnostics.map.decodedCacheBytes / 1048576).toFixed(1)}MiB / 16`,
       ...Object.entries(diagnostics.counts).map(([key, value]) => `${key}: ${value}`),

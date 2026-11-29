@@ -90,3 +90,21 @@ it('reuses G2 identity across recordings instead of adding a device lookup to ev
   await capture.start(vi.fn(), new AbortController().signal); await capture.stop();
   expect(native.getDeviceInfo).toHaveBeenCalledTimes(1);
 });
+
+it('removes DC, trims only quiet edges with 200ms padding and bounds amplification', async () => {
+  const { prepareSpeechAudio } = await import('../src/audio');
+  const input = new Float32Array(48000).fill(0.1);
+  for (let i = 16000; i < 32000; i++) input[i] += Math.sin(i * 0.1) * 0.01;
+  const prepared = prepareSpeechAudio(input);
+  expect(prepared.length).toBeGreaterThanOrEqual(16000 + 6400);
+  expect(prepared.length).toBeLessThan(48000);
+  expect(Math.max(...prepared)).toBeLessThanOrEqual(0.05);
+  expect(Math.abs(prepared[0])).toBeLessThan(0.001);
+  expect(input[0]).toBeCloseTo(0.1); // preprocessing does not mutate the caller's data
+});
+it('preserves context at both recording boundaries and rejects pure DC as silence', async () => {
+  const { prepareSpeechAudio } = await import('../src/audio');
+  const input = Float32Array.from({ length: 16000 }, (_, i) => Math.sin(i * 0.1) * 0.02);
+  expect(prepareSpeechAudio(input)).toHaveLength(input.length);
+  expect(hasSpeech(prepareSpeechAudio(new Float32Array(16000).fill(0.2)))).toBe(false);
+});

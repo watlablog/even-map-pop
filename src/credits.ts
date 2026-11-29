@@ -27,6 +27,7 @@ export const CREDIT_PAGES = [
   'Place search: Photon by komoot\nApache-2.0 (service software)\nOSM search data: ODbL\nphoton.komoot.io\n\nVoice: Whisper (OpenAI)\nMIT; ONNX conversion: Apache-2.0',
   'Local recognition runtime:\nTransformers.js 4.3.2: Apache-2.0\nHugging Face Jinja: MIT\nHugging Face Tokenizers: Apache-2.0\nONNX Runtime Web: MIT\nFull notices and upstream links are\navailable on the companion screen.',
   'Road geometry: OSM Shortbread vector tiles\n@mapbox/vector-tile 3.0.0: BSD-3-Clause\npbf 5.2.1: BSD-3-Clause\n@mapbox/point-geometry: ISC\nFull notices are on the companion screen.',
+  'Japanese text conversion:\nGoogle Japanese Input CGI API\nwww.google.co.jp/intl/jp/ime/cgiapi.html\nSearch words only; no audio or GPS.',
   ...pages(`Even Hub SDK 0.0.16\n${sdkLicense}`),
 ];
 export const SDK_LICENSE = sdkLicense;
@@ -39,5 +40,5 @@ export const LEGAL_NOTICES = [
   'Hugging Face Tokenizers\n' + tokenizerLicense,
   'ONNX Runtime Web\nhttps://github.com/microsoft/onnxruntime\n' + ortLicense,
   'Whisper original model\nhttps://github.com/openai/whisper\n' + whisperLicense,
-  'ONNX conversion: onnx-community/whisper-base and whisper-tiny\nApache-2.0 (license text above)\nhttps://huggingface.co/onnx-community/whisper-base',
+  'ONNX conversion: onnx-community/whisper-small, whisper-base and whisper-tiny\nApache-2.0 (license text above)\nhttps://huggingface.co/onnx-community/whisper-base',
 ].join('\n\n────────────────\n\n');

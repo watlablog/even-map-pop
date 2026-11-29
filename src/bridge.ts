@@ -1,3 +1,5 @@
+import { isSpeechModel } from './speech';
+import type { SpeechModel } from './speech';
 import {
   waitForEvenAppBridge, CreateStartUpPageContainer, RebuildPageContainer, ImageRawDataUpdate,
   TextContainerUpgrade, OsEventTypeList, StartUpPageCreateResult, ImageRawDataUpdateResult,
@@ -49,6 +51,7 @@ export class GlassesDisplay implements Display {
   private images = new SerialQueue();
   private text = new SerialQueue();
   private storage = new SerialQueue();
+  private hasSavedSettings = false;
   private imageTimedOut = false;
   private unsubscribers: (() => void)[] = [];
   private connection: Connection = 'connecting';
@@ -369,6 +372,7 @@ export class GlassesDisplay implements Display {
   async restoreZoom(): Promise<Zoom | null> {
     const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.zoom'), CONFIG.bridgeTimeoutMs, '倍率を読み込めません。')
       : localStorage.getItem('mappop.zoom');
+    this.hasSavedSettings ||= !!value;
     const zoom = ZOOM_LEVELS.find(level => typeof level === 'string' && level === value)
       ?? (value === null ? NaN : Number(value.replace(/^zoom:/, '')));
     return ZOOM_LEVELS.includes(zoom) ? zoom : null;
@@ -388,6 +392,7 @@ export class GlassesDisplay implements Display {
   async restoreOrientation(): Promise<Orientation> {
     const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.orientation'), CONFIG.bridgeTimeoutMs, 'Up方向を読み込めません。')
       : localStorage.getItem('mappop.orientation');
+    this.hasSavedSettings ||= !!value;
     this.orientation = value === 'travel' ? 'travel' : 'north';
     await this.rebuild();
     return this.orientation;
@@ -405,6 +410,7 @@ export class GlassesDisplay implements Display {
   async restoreDestination(): Promise<Destination | null> {
     const value = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.destination'), CONFIG.bridgeTimeoutMs, '目的地を読み込めません。')
       : localStorage.getItem('mappop.destination');
+    this.hasSavedSettings ||= !!value && value !== 'null';
     try { const destination: unknown = JSON.parse(value ?? 'null'); return validDestination(destination) ? destination : null; }
     catch { return null; }
   }
@@ -416,6 +422,40 @@ export class GlassesDisplay implements Display {
         const ok = await withTimeout(this.appBridge.setLocalStorage('mappop.destination', value), CONFIG.bridgeTimeoutMs, '目的地を保存できません。');
         if (!ok) throw new Error('目的地を保存できません。');
       } else localStorage.setItem('mappop.destination', value);
+    });
+  }
+
+  async restoreSpeechModel(): Promise<SpeechModel> {
+    const saved = this.appBridge ? await withTimeout(this.appBridge.getLocalStorage('mappop.speech-model'), CONFIG.bridgeTimeoutMs, '音声モデル設定を読み込めません。') : null;
+    let legacy: string | null = null;
+    try { legacy = localStorage.getItem('mappop.speech-model'); } catch { /* native settings still work */ }
+    const model = isSpeechModel(saved) ? saved : isSpeechModel(legacy) ? legacy
+      : this.hasSavedSettings ? 'base' : await this.cachedLegacySpeechModel() ?? 'small';
+    if (!isSpeechModel(saved)) void this.saveSpeechModel(model).catch(() => console.warn('[MapPop] 音声モデル設定の移行を保存できません。'));
+    return model;
+  }
+
+  private async cachedLegacySpeechModel(): Promise<SpeechModel | null> {
+    // Older versions didn't persist the default Base selection. Recognize that
+    // installation from request metadata without reading weights or downloading.
+    if (typeof caches === 'undefined') return null;
+    try {
+      return await withTimeout((async () => {
+        if (!(await caches.keys()).includes('transformers-cache')) return null;
+        const requests = await (await caches.open('transformers-cache')).keys();
+        for (const model of ['base', 'tiny'] as const) {
+          if (requests.some(request => request.url.includes(`/onnx-community/whisper-${model}/`))) return model;
+        }
+        return null;
+      })(), 1000, '保存済みモデルの確認待ち');
+    } catch { return null; }
+  }
+
+  async saveSpeechModel(model: SpeechModel): Promise<void> {
+    await this.storage.run(async () => {
+      if (this.appBridge) {
+        if (!await withTimeout(this.appBridge.setLocalStorage('mappop.speech-model', model), CONFIG.bridgeTimeoutMs, '音声モデル設定を保存できません。')) throw new Error('音声モデル設定を保存できません。');
+      } else localStorage.setItem('mappop.speech-model', model);
     });
   }
 
